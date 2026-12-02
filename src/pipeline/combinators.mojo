@@ -779,11 +779,14 @@ __async def _run_map_worker[
     InT: _CopyMovStageVal,
     OutT: _CopyMovStageVal,
     s_orig: ImmOrigin,
+    in_orig: ImmOrigin,
+    out_orig: MutOrigin,
+    next_orig: MutOrigin,
 ](
     stage_ptr: Pointer[S, s_orig],
-    in_base: Pointer[InT, ImmUntrackedOrigin],
-    out_base: Pointer[OutT, MutUntrackedOrigin],
-    next_ptr: Pointer[Atomic[Int64], MutUntrackedOrigin],
+    in_base: Pointer[InT, in_orig],
+    out_base: Pointer[OutT, out_orig],
+    next_ptr: Pointer[Atomic[Int64], next_orig],
     n: Int,
 ):
     while True:
@@ -855,16 +858,10 @@ struct Map[origin: ImmOrigin, //, Inner: Stage](ComposableStage) where (
 
         # Zero-copy uninitialized output buffer with single-TaskGroup atomic work-stealing.
         var results = Self.O(unsafe_uninit_length=n)
-        var in_base = arg.unsafe_ptr().as_imm().unsafe_origin_cast[
-            ImmUntrackedOrigin
-        ]()
-        var out_base = results.unsafe_ptr().unsafe_origin_cast[
-            MutUntrackedOrigin
-        ]()
+        var in_base = arg.unsafe_ptr().as_imm()
+        var out_base = results.unsafe_ptr()
         var next_idx = Atomic[Int64](0)
-        var next_ptr = Pointer(to=next_idx).unsafe_origin_cast[
-            MutUntrackedOrigin
-        ]()
+        var next_ptr = Pointer(to=next_idx)
 
         var tg = TaskGroup()
         for _ in range(workers - 1):
@@ -1179,12 +1176,8 @@ def stream_map[
         var last = count - 1
         var tg = TaskGroup()
         for j in range(last):
-            var in_ptr = Pointer(to=items[offset + j]).unsafe_origin_cast[
-                ImmUntrackedOrigin
-            ]()
-            var out_ptr = Pointer(to=slots[j]).unsafe_origin_cast[
-                MutUntrackedOrigin
-            ]()
+            var in_ptr = Pointer(to=items[offset + j])
+            var out_ptr = Pointer(to=slots[j])
             tg.create_task(_run_stream_item(stage_ptr, in_ptr, out_ptr))
         var r_last = stage(rebind[S.I](items[offset + last]))
         slots[last] = rebind_var[OutElem](r_last^)
