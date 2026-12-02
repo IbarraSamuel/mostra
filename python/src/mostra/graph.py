@@ -645,4 +645,11 @@ class FnTask[I, O](Combinable, Task[I, O]):
 
 
 def task[I, O](f: Callable[[I], O]) -> FnTask[I, O]:
+    """Create a FnTask which is Combinable.
+
+    Returns
+    -------
+    FnTask[I, O]
+        Combinable and Callable class.
+    """
     return FnTask(f)
