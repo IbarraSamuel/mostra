@@ -5,7 +5,7 @@ from std.time import monotonic, sleep
 
 from mostra.stateful import async_stage
 
-comptime TIME = 0.001
+comptime TIME = 0.05
 
 
 struct TimedAsyncStage(async_stage.AsyncMutStage, Movable):
