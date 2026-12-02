@@ -5,7 +5,7 @@ from std.time import monotonic, sleep
 
 from mostra import stateful
 
-comptime TIME = 0.001
+comptime TIME = 0.05
 
 
 struct TimedMutStage(stateful.MutStage, Movable):

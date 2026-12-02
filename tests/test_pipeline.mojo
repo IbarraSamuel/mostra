@@ -5,7 +5,7 @@ from std.time import monotonic, sleep
 
 from mostra import pipeline
 
-comptime TIME = 0.001
+comptime TIME = 0.05
 
 
 struct TimedStage[o1: MutOrigin, o2: MutOrigin](pipeline.ComposableStage):

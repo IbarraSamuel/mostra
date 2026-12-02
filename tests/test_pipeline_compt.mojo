@@ -5,7 +5,7 @@ from std.time import monotonic, sleep
 
 from mostra.pipeline.compt import F, Unit, group
 
-comptime TIME = 0.001
+comptime TIME = 0.05
 
 
 def add_k[k: Int](x: Int) -> Int:

@@ -177,7 +177,7 @@ struct OrderedMutStage(stateful.MutStage, Movable):
 
     def __call__(mut self):
         self.start = monotonic()
-        sleep(0.002)
+        sleep(0.05)
         self.count += self.step
         self.end = monotonic()
 
@@ -196,7 +196,7 @@ struct OrderedAsyncMutStage(async_stage.AsyncMutStage, Movable):
 
     __async def __call__(mut self):
         self.start = monotonic()
-        sleep(0.002)
+        sleep(0.05)
         self.count += self.step
         self.end = monotonic()
 
