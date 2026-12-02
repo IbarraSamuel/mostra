@@ -74,22 +74,22 @@ pixi install
 
 ### Python
 
-Install from the `python/` subdirectory with `pip` or `uv` (this automatically builds the native Mojo extension; Linux requires glibc 2.34+):
+Install directly from the repository root with `pip` or `uv` (this automatically builds the native Mojo extension; Linux requires glibc 2.34+):
 
 ```bash
 # Minimal (only mojo-compiler):
-python -m pip install "git+https://github.com/IbarraSamuel/strata.git#subdirectory=python"
+python -m pip install "git+https://github.com/IbarraSamuel/strata.git"
 
 # With full Mojo tooling (mojo):
-python -m pip install "strata[mojo] @ git+https://github.com/IbarraSamuel/strata.git#subdirectory=python"
+python -m pip install "strata[mojo] @ git+https://github.com/IbarraSamuel/strata.git"
 
 # With MAX GPU acceleration (max):
-python -m pip install "strata[max] @ git+https://github.com/IbarraSamuel/strata.git#subdirectory=python"
+python -m pip install "strata[max] @ git+https://github.com/IbarraSamuel/strata.git"
 
 # Or in a uv project:
-uv add "strata @ git+https://github.com/IbarraSamuel/strata.git#subdirectory=python"
+uv add "strata @ git+https://github.com/IbarraSamuel/strata.git"
 # With optional extras:
-uv add "strata[max] @ git+https://github.com/IbarraSamuel/strata.git#subdirectory=python"
+uv add "strata[max] @ git+https://github.com/IbarraSamuel/strata.git"
 ```
 
 ---
@@ -782,10 +782,10 @@ pixi run python_test
 pixi run test_docs
 
 # Lint and type-check the Python package
-cd python && uv run --group dev ruff check src tests && uv run --group dev ty check src tests
+uv run --group dev ruff check python/src python/tests && uv run --group dev ty check python/src python/tests
 
 # Run hybrid parallelism & low-latency benchmarks
-cd python && uv run python ../examples/benchmark_hybrid.py
+uv run python examples/benchmark_hybrid.py
 ```
 
 ---

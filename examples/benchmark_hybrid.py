@@ -2,7 +2,7 @@
 
 Run from the repository root after building `mojo_strata.so`:
 
-    cd python && uv run python ../examples/benchmark_hybrid.py
+    uv run python examples/benchmark_hybrid.py
 """
 
 from __future__ import annotations

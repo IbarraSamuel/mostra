@@ -1,3 +1,138 @@
+[project]
+name = "strata"
+version = "2.0.0"
+description = "Series/Parallel Runner on top of mojo asyncrt"
+readme = "README.md"
+license = "Apache-2.0"
+authors = [{ name = "Samuel Ibarra", email = "Samuel.E.Ibarra@dell.com" }]
+requires-python = ">=3.13.5"
+dependencies = [
+    "mojo-compiler>=1.2.0,<2.0.0",
+]
+
+[project.optional-dependencies]
+mojo = [
+    "mojo>=1.2.0,<2.0.0",
+]
+max = [
+    "max>=26.0.0",
+]
+
+[build-system]
+requires = [
+    "hatchling>=1.26",
+    "packaging",
+    "mojo-compiler>=1.2.0,<2.0.0",
+]
+build-backend = "hatchling.build"
+
+[[tool.uv.index]]
+name = "modular-nightly"
+url = "https://whl.modular.com/nightly/simple/"
+
+[tool.uv.sources]
+mojo-compiler = { index = "modular-nightly" }
+mojo = { index = "modular-nightly" }
+max = { index = "modular-nightly" }
+max-core = { index = "modular-nightly" }
+max-mojo-libs = { index = "modular-nightly" }
+
+[tool.hatch.build.hooks.custom]
+path = "hatch_build.py"
+
+[tool.hatch.build.targets.wheel]
+packages = ["python/src/strata"]
+
+[tool.hatch.build.targets.sdist]
+include = [
+    "/pyproject.toml",
+    "/hatch_build.py",
+    "/README.md",
+    "/LICENSE",
+    "/src/**",
+    "/python/src/**",
+    "/python/tests/**",
+    "/python/README.md",
+    "/python/py.typed",
+]
+exclude = [
+    "/python/src/strata/mojo_strata.so",
+    "**/__pycache__",
+    "**/*.mojoc",
+]
+
+[dependency-groups]
+dev = ["editables>=0.5", "hatchling>=1.26", "packaging"]
+test = ["pytest>=8.3.2", "pytest-xdist>=3.6.1", "pytest-cov>=5.0.0"]
+
+[tool.pytest.ini_options]
+pythonpath = ["python/src"]
+minversion = "8.0"
+addopts = "-ra -q"
+testpaths = ["python/tests"]
+
+[tool.coverage.run]
+source = ["python/src"]
+omit = ["python/tests/*"]
+
+[tool.coverage.report]
+exclude_also = ["if TYPE_CHECKING:", '^\s+\.\.\.']
+
+[tool.basedpyright]
+include = ["python/src", "python/tests"]
+typeCheckingMode = "all"
+pythonPlatform = "All"
+pythonVersion = "3.13"
+reportMissingSuperCall = false
+reportMissingTypeStubs = false
+reportPrivateUsage = false
+
+[tool.typos.files]
+extend-exclude = []
+
+[tool.ruff]
+fix = true
+unsafe-fixes = true
+target-version = "py313"
+
+[tool.ruff.lint]
+select = ["ALL"]
+preview = true
+ignore = [
+    "incorrect-blank-line-before-class",   # One blank line before class docstring. Conflicts with D213.
+    "multi-line-summary-first-line",   # No blank lines allowed before function docstring. Conflicts with D213.
+    "EXE",    # Executable python files lints. Don't work on Windows so we cannot use it.
+    "missing-trailing-comma", # Conflicts with Formatter
+    "single-line-implicit-string-concatenation", # Conflicts with Formatter
+    "missing-copyright-notice", # Copyright missing.
+    "undocumented-public-class",   # Missing docstring in public class
+    "undocumented-public-method",   # Missing docstring in public method
+    "undocumented-public-function",   # Missing docstring in public function
+    "undocumented-magic-method",   # Missing docstring in magic method
+    "undocumented-public-module",   # Missing docstring in public module
+    "print",   # Print Stmt
+]
+
+[tool.ruff.lint.per-file-ignores]
+"python/tests/*" = ["assert", "missing-return-type-public-function", "undocumented-public-package"]
+
+[tool.ruff.lint.pydocstyle]
+convention = "numpy"
+
+[tool.ruff.format]
+preview = true
+docstring-code-format = true
+
+[tool.ty.rules]
+unused-ignore-comment = "error"
+
+[tool.ty.environment]
+python-platform = "linux"
+python-version = "3.13"
+
+[tool.ty.terminal]
+error-on-warning = true
+
 [tool.pixi.workspace]
 authors = ["Samuel Ibarra <ing.samuelibarra@gmail.com>"]
 channels = ["https://prefix.dev/max-nightly", "https://prefix.dev/conda-forge"]
@@ -24,30 +159,30 @@ mojo-compiler = "<=2.0.0"
 [tool.pixi.package.run-dependencies]
 mojo-compiler = "<=2.0.0"
 
-[tool.pixi.dependencies]
+[tool.pixi.feature.core.dependencies]
 mojo-compiler = "<=2.0.0"
 
-[tool.pixi.feature.mojo.dependencies]
+[tool.pixi.feature.mojo-tools.dependencies]
 mojo = "<=2.0.0"
 
-[tool.pixi.feature.mojo.tasks]
+[tool.pixi.feature.mojo-tools.tasks]
 format = "mojo format src/ tests/ examples/ python/src/interop/"
 
-[tool.pixi.feature.max.dependencies]
+[tool.pixi.feature.max-gpu.dependencies]
 max = "*"
 
-[tool.pixi.feature.max.tasks]
+[tool.pixi.feature.max-gpu.tasks]
 test_gpu = { cmd = "mojo test_gpu_pipeline.mojo", cwd = "tests", depends-on = [
     "compile-for-testing",
 ] }
 
 [tool.pixi.environments]
-default = { solve-group = "compiler" }
-mojo = { features = ["mojo"], solve-group = "mojo" }
-max = { features = ["max"], solve-group = "max" }
-all = { features = ["mojo", "max"], solve-group = "all" }
+default = { features = ["core"], no-default-feature = true, solve-group = "compiler" }
+mojo = { features = ["core", "mojo-tools"], no-default-feature = true, solve-group = "mojo" }
+max = { features = ["core", "max-gpu"], no-default-feature = true, solve-group = "max" }
+all = { features = ["core", "mojo-tools", "max-gpu"], no-default-feature = true, solve-group = "all" }
 
-[tool.pixi.tasks]
+[tool.pixi.feature.core.tasks]
 build_package = "mojo precompile src/ -o package/strata.mojoc"
 build_mojo_python = "python -c \"import os, subprocess, sys; gpu = os.path.isfile(os.path.join(os.environ.get('CONDA_PREFIX', ''), 'lib', 'mojo', 'max.mojoc')); cmd = ['mojo', 'build', *(['-I', '.', 'python/src/interop/python_gpu_interop.mojo'] if gpu else ['src/interop/python_interop.mojo']), '--emit', 'shared-lib', '-o', 'python/src/strata/mojo_strata.so']; sys.exit(subprocess.call(cmd))\""
 build_all = { depends-on = ["build_package", "build_mojo_python"] }
@@ -108,7 +243,7 @@ test_runners = { depends-on = [
     "test_stream_and_abi",
     "test_edge_cases",
 ] }
-python_test = "cd python && python -c \"import os, subprocess, sys; gpu = os.path.isfile(os.path.join(os.environ.get('CONDA_PREFIX', ''), 'lib', 'mojo', 'max.mojoc')); extra = ['--extra', 'max'] if gpu else []; sys.exit(subprocess.call(['uv', 'sync', '--no-install-project', *extra, '--group', 'dev', '--group', 'test']) or subprocess.call(['uv', 'run', '--no-build-isolation', '--reinstall-package', 'strata', *extra, '--group', 'dev', '--group', 'test', 'pytest']))\""
+python_test = "python -c \"import os, subprocess, sys; gpu = os.path.isfile(os.path.join(os.environ.get('CONDA_PREFIX', ''), 'lib', 'mojo', 'max.mojoc')); extra = ['--extra', 'max'] if gpu else []; sys.exit(subprocess.call(['uv', 'sync', '--no-install-project', *extra, '--group', 'dev', '--group', 'test']) or subprocess.call(['uv', 'run', '--no-build-isolation', '--reinstall-package', 'strata', *extra, '--group', 'dev', '--group', 'test', 'pytest']))\""
 
 test_docs = "mojo run tests/test_docs_completeness.mojo"
 tests = { depends-on = ["test_runners", "python_test", "test_docs"] }

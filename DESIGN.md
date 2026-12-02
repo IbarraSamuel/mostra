@@ -70,8 +70,8 @@ strata/
 │   └── interop/
 │       ├── native_abi.mojo            # Public Mojo helpers for exporting strata.native_stage.v1 PyCapsules
 │       └── python_interop.mojo        # Core CPython extension (mojo_strata.so): TaskGroup, NativeStage, plan fusion (std-only)
+├── hatch_build.py                     # Hatch build hook compiling python_interop.mojo (or python_gpu_interop.mojo when max is installed)
 ├── python/                            # Python package (`strata`)
-│   ├── hatch_build.py                 # Hatch build hook compiling python_interop.mojo (or python_gpu_interop.mojo when max is installed)
 │   └── src/
 │       ├── interop/
 │       │   └── python_gpu_interop.mojo # Optional MAX GPU entrypoint registering DeviceContext GPU kernels
@@ -321,5 +321,5 @@ Reproduce on your hardware:
 
 ```bash
 pixi run build_mojo_python
-cd python && uv run python ../examples/benchmark_hybrid.py
+uv run python examples/benchmark_hybrid.py
 ```

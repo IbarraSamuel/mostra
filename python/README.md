@@ -21,13 +21,13 @@ python -m pip install ".[mojo]"
 python -m pip install ".[max]"
 
 # Or from Git with uv:
-uv add "strata @ git+https://github.com/IbarraSamuel/strata.git#subdirectory=python"
-uv add "strata[max] @ git+https://github.com/IbarraSamuel/strata.git#subdirectory=python"
+uv add "strata @ git+https://github.com/IbarraSamuel/strata.git"
+uv add "strata[max] @ git+https://github.com/IbarraSamuel/strata.git"
 ```
 
 Installing compiles `mojo_strata.so` automatically using `mojo-compiler` as a build dependency (and automatically enables MAX GPU kernel dispatch when `max` is installed in the environment; Linux requires glibc 2.34+).
 
-For local development:
+For local development (from the repository root):
 
 ```bash
 # Minimal (mojo-compiler only):
@@ -38,8 +38,8 @@ uv run --no-build-isolation --reinstall-package strata --group dev --group test 
 uv sync --no-install-project --extra max --group dev --group test
 uv run --no-build-isolation --reinstall-package strata --extra max --group dev --group test pytest
 
-uv run --group dev ruff check src tests
-uv run --group dev ty check src tests
+uv run --group dev ruff check python/src python/tests
+uv run --group dev ty check python/src python/tests
 ```
 
 ---
