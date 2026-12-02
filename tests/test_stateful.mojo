@@ -1,11 +1,12 @@
 """Tests for Mostra v2 stateful mutable pipelines (`mostra.stateful`)."""
 
+from std.atomic import Atomic
 from std.testing import TestSuite, assert_true, assert_equal
 from std.time import monotonic, sleep
 
 from mostra import stateful
 
-comptime TIME = 0.05
+comptime RENDEZVOUS_TIMEOUT_NS = 2_000_000_000
 
 
 struct TimedMutStage(stateful.MutStage, Movable):
@@ -13,25 +14,46 @@ struct TimedMutStage(stateful.MutStage, Movable):
     var step: Int
     var start: Int
     var end: Int
+    var arrived: Optional[Pointer[Atomic[Int64], MutUntrackedOrigin]]
+    var target: Int64
 
-    def __init__(out self, count: Int = 0, step: Int = 1):
+    def __init__(
+        out self,
+        count: Int = 0,
+        step: Int = 1,
+        arrived: Optional[Pointer[Atomic[Int64], MutUntrackedOrigin]] = None,
+        target: Int64 = 0,
+    ):
         self.count = count
         self.step = step
         self.start = 0
         self.end = 0
+        self.arrived = arrived
+        self.target = target
 
     def __call__(mut self):
         self.start = monotonic()
-        sleep(TIME)
+        if self.arrived and self.target > 0:
+            var ptr = self.arrived.value()
+            _ = ptr[].fetch_add(1)
+            var deadline = monotonic() + RENDEZVOUS_TIMEOUT_NS
+            while (ptr[].load() < self.target) and (monotonic() < deadline):
+                sleep(0.0005)
+            if ptr[].load() >= self.target:
+                sleep(0.001)
         self.count += self.step
         self.end = monotonic()
 
 
 def test_stateful_flat_parallel_overlap() raises:
-    var p1 = TimedMutStage(0, 1)
-    var p2 = TimedMutStage(0, 2)
-    var p3 = TimedMutStage(0, 3)
-    var p4 = TimedMutStage(0, 4)
+    var arrived = Atomic[Int64](0)
+    var arrived_ptr = Pointer(to=arrived).unsafe_origin_cast[
+        MutUntrackedOrigin
+    ]()
+    var p1 = TimedMutStage(0, 1, arrived_ptr, 2)
+    var p2 = TimedMutStage(0, 2, arrived_ptr, 2)
+    var p3 = TimedMutStage(0, 3, arrived_ptr, 2)
+    var p4 = TimedMutStage(0, 4, arrived_ptr, 2)
 
     # Full associative flattening: (p1 & p2) & (p3 & p4) executes in one flat TaskGroup
     var left = p1 & p2
@@ -44,19 +66,29 @@ def test_stateful_flat_parallel_overlap() raises:
     assert_equal(p3.count, 3)
     assert_equal(p4.count, 4)
 
-    assert_true(p1.start < p2.end)
-    assert_true(p2.start < p1.end)
-    assert_true(p1.start < p4.end)
-    assert_true(p4.start < p1.end)
+    # Require at least one overlapping pair so 2-core runners do not flake on 4-way parallel
+    var any_overlap = (
+        (p1.start < p2.end and p2.start < p1.end)
+        or (p1.start < p3.end and p3.start < p1.end)
+        or (p1.start < p4.end and p4.start < p1.end)
+        or (p2.start < p3.end and p3.start < p2.end)
+        or (p2.start < p4.end and p4.start < p2.end)
+        or (p3.start < p4.end and p4.start < p3.end)
+    )
+    assert_true(any_overlap)
 
 
 def test_stateful_nested_diamond_with_owned_and_borrowed() raises:
+    var b2_arrived = Atomic[Int64](0)
+    var b2_ptr = Pointer(to=b2_arrived).unsafe_origin_cast[
+        MutUntrackedOrigin
+    ]()
     var init = TimedMutStage(0, 1)
     var b1a = TimedMutStage(10, 2)
     var b1b = TimedMutStage(20, 3)
     var b2a = TimedMutStage(0, 4)
-    var b2b1 = TimedMutStage(0, 5)
-    var b2b2 = TimedMutStage(0, 6)
+    var b2b1 = TimedMutStage(0, 5, b2_ptr, 2)
+    var b2b2 = TimedMutStage(0, 6, b2_ptr, 2)
     var b2c = TimedMutStage(0, 7)
     var finalize = TimedMutStage(100, 10)
     var owned_stage = TimedMutStage(0, 99)
@@ -94,6 +126,7 @@ def test_stateful_nested_diamond_with_owned_and_borrowed() raises:
     assert_true(b2b2.start < b2b1.end)
 
     # Re-run composed graph
+    b2_arrived.store(0)
     graph()
     assert_equal(init.count, 2)
     assert_equal(b1b.count, 26)

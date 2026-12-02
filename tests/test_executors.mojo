@@ -2,8 +2,9 @@
 `BoundedExecutor`, `TracingExecutor`) across runtime and comptime pipelines.
 """
 
+from std.atomic import Atomic
 from std.testing import TestSuite, assert_equal, assert_true
-from std.time import sleep
+from std.time import monotonic, sleep
 
 from mostra.executors import (
     AsyncRTExecutor,
@@ -11,8 +12,61 @@ from mostra.executors import (
     SequentialExecutor,
     TracingExecutor,
 )
-from mostra.pipeline import Fn, owned, run_with
+from mostra.pipeline import ComposableStage, Fn, owned, run_with
 from mostra.pipeline.compt import F
+
+comptime RENDEZVOUS_TIMEOUT_NS = 2_000_000_000
+
+
+def _wait_rendezvous(
+    arrived: Pointer[Atomic[Int64], MutUntrackedOrigin], target: Int64
+):
+    _ = arrived[].fetch_add(1)
+    var deadline = monotonic() + RENDEZVOUS_TIMEOUT_NS
+    while (arrived[].load() < target) and (monotonic() < deadline):
+        sleep(0.0005)
+    if arrived[].load() >= target:
+        sleep(0.001)
+
+
+struct RendezvousInc(ComposableStage):
+    comptime I = Int
+    comptime O = Int
+
+    var arrived: Pointer[Atomic[Int64], MutUntrackedOrigin]
+    var target: Int64
+
+    def __init__(
+        out self,
+        arrived: Pointer[Atomic[Int64], MutUntrackedOrigin],
+        target: Int64 = 2,
+    ):
+        self.arrived = arrived
+        self.target = target
+
+    def __call__(self, x: Int) -> Int:
+        _wait_rendezvous(self.arrived, self.target)
+        return x + 1
+
+
+struct RendezvousDouble(ComposableStage):
+    comptime I = Int
+    comptime O = Int
+
+    var arrived: Pointer[Atomic[Int64], MutUntrackedOrigin]
+    var target: Int64
+
+    def __init__(
+        out self,
+        arrived: Pointer[Atomic[Int64], MutUntrackedOrigin],
+        target: Int64 = 2,
+    ):
+        self.arrived = arrived
+        self.target = target
+
+    def __call__(self, x: Int) -> Int:
+        _wait_rendezvous(self.arrived, self.target)
+        return x * 2
 
 
 def _add_one(x: Int) -> Int:
@@ -84,8 +138,12 @@ def test_owned_pipeline_executors() raises:
 
 
 def test_tracing_executor_parallel_and_sequential() raises:
-    var s1 = Fn(_slow_inc)
-    var s2 = Fn(_slow_double)
+    var arrived = Atomic[Int64](0)
+    var arrived_ptr = Pointer(to=arrived).unsafe_origin_cast[
+        MutUntrackedOrigin
+    ]()
+    var s1 = RendezvousInc(arrived_ptr, 2)
+    var s2 = RendezvousDouble(arrived_ptr, 2)
     var par = s1 & s2
 
     var par_tracer = TracingExecutor()
@@ -98,13 +156,16 @@ def test_tracing_executor_parallel_and_sequential() raises:
     assert_true(par_tracer.total_duration_ns() > 0)
     assert_true(par_tracer.format_report().byte_length() > 0)
 
-    # Parallel branches should overlap in wall-clock time
+    # Parallel branches meet at the rendezvous, guaranteeing wall-clock overlap
     assert_true(par_tracer.spans[0].end_ns > par_tracer.spans[1].start_ns)
     assert_true(par_tracer.spans[1].end_ns > par_tracer.spans[0].start_ns)
 
     # Sequential tracing runs strictly sequentially (span 0 finishes before span 1 starts)
+    var seq_s1 = Fn(_slow_inc)
+    var seq_s2 = Fn(_slow_double)
+    var seq_par = seq_s1 & seq_s2
     var seq_tracer = TracingExecutor[SequentialExecutor](SequentialExecutor())
-    var res_seq = par.run_with(seq_tracer, 5)
+    var res_seq = seq_par.run_with(seq_tracer, 5)
     assert_equal(res_seq[0], 6)
     assert_equal(res_seq[1], 10)
     assert_equal(len(seq_tracer.spans), 2)

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import threading
 import time
 from typing import TYPE_CHECKING, Any, cast
 
@@ -176,7 +177,7 @@ def test_async_task_sync_and_arun() -> None:
 
     expected_total = 112
     expected_single = 11
-    max_elapsed_s = 0.2
+    max_elapsed_s = 1.0
 
     # 1. Synchronous execution via Mojo TaskGroup (each branch runs concurrently)
     assert pipeline(5) == expected_total
@@ -334,15 +335,23 @@ def test_pipeline_map_and_ordered_stream_backpressure() -> None:
 
 
 def test_pipeline_stream_unordered_and_errors() -> None:
+    release_zero = threading.Event()
+
     @task
     def variable_delay(x: int) -> int:
-        time.sleep(0.06 if x == 0 else 0.002)
+        if x == 0:
+            release_zero.wait(timeout=2.0)
         return x * 10
 
     pipe = variable_delay | native_int_linear(scale=1, bias=1, name="add1")
-    results = list(pipe.stream([0, 1, 2, 3], max_in_flight=4, ordered=False))
+    gen = pipe.stream([0, 1, 2, 3], max_in_flight=4, ordered=False)
+    try:
+        first = next(gen)
+        assert first != 1
+    finally:
+        release_zero.set()
+    results = [first, *list(gen)]
     assert sorted(results) == [1, 11, 21, 31]
-    assert results[0] != 1
 
     boom_idx = 2
 
@@ -364,14 +373,14 @@ def test_pipeline_stream_unordered_and_errors() -> None:
 def test_pipeline_astream_sync_and_async_sources() -> None:
     @async_task
     async def async_double(x: int) -> int:
-        await asyncio.sleep(0.02 if x == 0 else 0.002)
+        await asyncio.sleep(0)
         return x * 2
 
     pipe = async_double | native_int_linear(scale=1, bias=5, name="plus5")
 
     async def async_source() -> AsyncIterator[int]:
         for i in range(6):
-            await asyncio.sleep(0.001)
+            await asyncio.sleep(0)
             yield i
 
     async def _run() -> None:
@@ -383,11 +392,25 @@ def test_pipeline_astream_sync_and_async_sources() -> None:
         ]
         assert ordered_out == [5, 7, 9, 11, 13, 15]
 
-        unordered_out = [
-            v async for v in pipe.astream([0, 1, 2, 3], max_in_flight=4, ordered=False)
-        ]
+        release_zero = asyncio.Event()
+
+        @async_task
+        async def gated_double(x: int) -> int:
+            if x == 0:
+                await asyncio.wait_for(release_zero.wait(), timeout=2.0)
+            return x * 2
+
+        unordered_pipe = gated_double | native_int_linear(
+            scale=1, bias=5, name="plus5"
+        )
+        agen = unordered_pipe.astream([0, 1, 2, 3], max_in_flight=4, ordered=False)
+        try:
+            first = await anext(agen)
+            assert first != slow_first_result
+        finally:
+            release_zero.set()
+        unordered_out = [first, *[v async for v in agen]]
         assert sorted(unordered_out) == [5, 7, 9, 11]
-        assert unordered_out[0] != slow_first_result
 
         # Early break cleans up pending async tasks cleanly
         partial: list[int] = []

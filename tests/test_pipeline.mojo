@@ -1,11 +1,12 @@
 """Tests for Mostra v2 runtime value-passing and owned pipelines."""
 
+from std.atomic import Atomic
 from std.testing import TestSuite, assert_true, assert_equal
 from std.time import monotonic, sleep
 
 from mostra import pipeline
 
-comptime TIME = 0.05
+comptime RENDEZVOUS_TIMEOUT_NS = 2_000_000_000
 
 
 struct TimedStage[o1: MutOrigin, o2: MutOrigin](pipeline.ComposableStage):
@@ -14,14 +15,31 @@ struct TimedStage[o1: MutOrigin, o2: MutOrigin](pipeline.ComposableStage):
 
     var start: Pointer[Int, Self.o1]
     var end: Pointer[Int, Self.o2]
+    var arrived: Pointer[Atomic[Int64], MutUntrackedOrigin]
+    var target: Int64
 
-    def __init__(out self, ref[Self.o1] s: Int, ref[Self.o2] e: Int):
+    def __init__(
+        out self,
+        ref[Self.o1] s: Int,
+        ref[Self.o2] e: Int,
+        arrived: Pointer[Atomic[Int64], MutUntrackedOrigin],
+        target: Int64 = 2,
+    ):
         self.start = Pointer(to=s)
         self.end = Pointer(to=e)
+        self.arrived = arrived
+        self.target = target
 
     def __call__(self, v: Int) -> NoneType:
         self.start[] = monotonic()
-        sleep(TIME)
+        _ = self.arrived[].fetch_add(1)
+        var deadline = monotonic() + RENDEZVOUS_TIMEOUT_NS
+        while (self.arrived[].load() < self.target) and (
+            monotonic() < deadline
+        ):
+            sleep(0.0005)
+        if self.arrived[].load() >= self.target:
+            sleep(0.001)
         self.end[] = monotonic()
         return None
 
@@ -75,17 +93,21 @@ def sum_left_and_pair(v: Tuple[Int, Tuple[Int, Int]]) -> Int:
 
 
 def noop_unit():
-    sleep(TIME)
+    sleep(0.001)
 
 
 def test_parallel_overlap_and_unit_fn() raises:
     var s1, e1 = (0, 0)
     var s2, e2 = (0, 0)
     var s3, e3 = (0, 0)
+    var arrived = Atomic[Int64](0)
+    var arrived_ptr = Pointer(to=arrived).unsafe_origin_cast[
+        MutUntrackedOrigin
+    ]()
 
-    var p1 = TimedStage(s1, e1)
-    var p2 = TimedStage(s2, e2)
-    var p3 = TimedStage(s3, e3)
+    var p1 = TimedStage(s1, e1, arrived_ptr, 2)
+    var p2 = TimedStage(s2, e2, arrived_ptr, 2)
+    var p3 = TimedStage(s3, e3, arrived_ptr, 2)
 
     var graph = p1 & p2 & p3
     _ = graph(0)

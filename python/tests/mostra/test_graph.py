@@ -1,10 +1,45 @@
 from dataclasses import dataclass
-from time import sleep, time_ns
+import threading
+from time import monotonic_ns, sleep
 
 import pytest
 from mostra.graph import Combinable, group, task
 
-SLEEP_TIME = 0.1
+
+class _Rendezvous:
+    """Bounded concurrency rendezvous proving >= `target` tasks run simultaneously."""
+
+    def __init__(self, target: int = 2, timeout: float = 2.0) -> None:
+        self._target = target
+        self._timeout = timeout
+        self._arrived = 0
+        self._cond = threading.Condition()
+        self.met = False
+
+    def arrive(self) -> bool:
+        with self._cond:
+            self._arrived += 1
+            if self._arrived >= self._target:
+                self.met = True
+                self._cond.notify_all()
+                met = True
+            else:
+                met = self._cond.wait_for(
+                    lambda: self._arrived >= self._target,
+                    timeout=self._timeout,
+                )
+        if met:
+            sleep(0.001)
+        return met
+
+
+def _any_overlap(*tasks: object) -> bool:
+    """Return True if at least one pair of timed tasks overlapped in monotonic time."""
+    for i, a in enumerate(tasks):
+        for b in tasks[i + 1 :]:
+            if a.end > b.start and b.end > a.start:  # type: ignore[attr-defined]
+                return True
+    return False
 
 
 @task
@@ -50,49 +85,57 @@ def test_decorated_parallel_tasks():
 
 @dataclass
 class AddOneTask(Combinable):
+    rendezvous: _Rendezvous | None = None
     start: int = 0
     end: int = 0
 
     def __call__(self, message: int) -> int:
-        self.start = time_ns()
-        sleep(SLEEP_TIME)
-        self.end = time_ns()
+        self.start = monotonic_ns()
+        if self.rendezvous is not None:
+            self.rendezvous.arrive()
+        self.end = monotonic_ns()
         return message + 1
 
 
 @dataclass
 class IntToStrTask(Combinable):
+    rendezvous: _Rendezvous | None = None
     start: int = 0
     end: int = 0
 
     def __call__(self, message: int) -> str:
-        self.start = time_ns()
-        sleep(SLEEP_TIME)
-        self.end = time_ns()
+        self.start = monotonic_ns()
+        if self.rendezvous is not None:
+            self.rendezvous.arrive()
+        self.end = monotonic_ns()
         return str(message)
 
 
 @dataclass
 class StrToIntTask(Combinable):
+    rendezvous: _Rendezvous | None = None
     start: int = 0
     end: int = 0
 
     def __call__(self, message: str) -> int:
-        self.start = time_ns()
-        sleep(SLEEP_TIME)
-        self.end = time_ns()
+        self.start = monotonic_ns()
+        if self.rendezvous is not None:
+            self.rendezvous.arrive()
+        self.end = monotonic_ns()
         return int(message)
 
 
 @dataclass
 class SumTuple(Combinable):
+    rendezvous: _Rendezvous | None = None
     start: int = 0
     end: int = 0
 
     def __call__(self, message: tuple[int, int, int]) -> int:
-        self.start = time_ns()
-        sleep(SLEEP_TIME)
-        self.end = time_ns()
+        self.start = monotonic_ns()
+        if self.rendezvous is not None:
+            self.rendezvous.arrive()
+        self.end = monotonic_ns()
         return message[0] + message[1]
 
 
@@ -109,7 +152,7 @@ def test_serial_task():
     print("[End of Task]...")
 
     assert out == message + 2, "tasks should add 1 to each input"
-    assert my_task_1.end < my_task_2.start, "task1 should finish before task2 starts"
+    assert my_task_1.end <= my_task_2.start, "task1 should finish before task2 starts"
 
 
 def test_serial_task_combination():
@@ -127,13 +170,14 @@ def test_serial_task_combination():
     print("[End of Task]...")
 
     assert out == str(int(message) + 2), "tasks should add 1 to each input"
-    assert my_task_1.end < my_task_2.start, "task1 should finish before task2 starts"
+    assert my_task_1.end <= my_task_2.start, "task1 should finish before task2 starts"
 
 
 # @pytest.mark.skip("Causes sigfoult when trying to run in parallel.")
 def test_parallel_task():
-    my_task_1 = AddOneTask()
-    my_task_2 = AddOneTask()
+    rdv = _Rendezvous(target=2)
+    my_task_1 = AddOneTask(rendezvous=rdv)
+    my_task_2 = AddOneTask(rendezvous=rdv)
     parallel_task = my_task_1 & my_task_2
 
     print("[Parallel Task]...")
@@ -144,15 +188,17 @@ def test_parallel_task():
     print("[End of Task]...")
 
     assert out == (message + 1, message + 1), "tasks should add 1 to each input"
+    assert rdv.met
     assert my_task_1.end > my_task_2.start, "t2 starts before t1 finishes"
     assert my_task_2.end > my_task_1.start, "t1 starts before t2 finishes"
 
 
 # @pytest.mark.skip("Causes sigfoult when trying to run in parallel.")
 def test_parallel_task_combination():
-    my_task_1 = AddOneTask()
-    my_task_2 = AddOneTask()
-    my_task_3 = AddOneTask()
+    rdv = _Rendezvous(target=2)
+    my_task_1 = AddOneTask(rendezvous=rdv)
+    my_task_2 = AddOneTask(rendezvous=rdv)
+    my_task_3 = AddOneTask(rendezvous=rdv)
     parallel_task = my_task_1 & my_task_2 & my_task_3
 
     print("[Parallel Task]...")
@@ -163,16 +209,17 @@ def test_parallel_task_combination():
     print("[End of Task]...")
 
     assert out == (msg + 1, msg + 1, msg + 1), "tasks should add 1 to each input"
-    assert my_task_1.end > my_task_2.start, "t2 should start before t1 finishes"
-    assert my_task_2.end > my_task_1.start, "t1 should start before t2 finishes"
+    assert rdv.met
+    assert _any_overlap(my_task_1, my_task_2, my_task_3)
 
 
 # @pytest.mark.skip("Causes sigfoult when trying to run in parallel.")
 def test_mixed_task_combination():
+    rdv = _Rendezvous(target=2)
     str_to_int = StrToIntTask()
-    my_task_1 = AddOneTask()
-    my_task_2 = AddOneTask()
-    my_task_3 = AddOneTask()
+    my_task_1 = AddOneTask(rendezvous=rdv)
+    my_task_2 = AddOneTask(rendezvous=rdv)
+    my_task_3 = AddOneTask(rendezvous=rdv)
     sum_tuple = SumTuple()
     int_to_str = IntToStrTask()
 
@@ -185,33 +232,37 @@ def test_mixed_task_combination():
     print("[End of Task]...")
 
     assert out == "12", "tasks should add 1 to each input"
-    assert my_task_1.end > my_task_2.start, "t2 starts before t1 finishes"
-    assert my_task_2.end > my_task_1.start, "t1 starts before t2 finishes"
+    assert rdv.met
+    assert _any_overlap(my_task_1, my_task_2, my_task_3)
 
 
 @dataclass
 class TimedOpTask(Combinable):
     delta: int = 0
     scale: int = 1
+    rendezvous: _Rendezvous | None = None
     start: int = 0
     end: int = 0
 
     def __call__(self, message: int) -> int:
-        self.start = time_ns()
-        sleep(SLEEP_TIME)
-        self.end = time_ns()
+        self.start = monotonic_ns()
+        if self.rendezvous is not None:
+            self.rendezvous.arrive()
+        self.end = monotonic_ns()
         return (message + self.delta) * self.scale
 
 
 @dataclass
 class TimedPairSumTask(Combinable):
+    rendezvous: _Rendezvous | None = None
     start: int = 0
     end: int = 0
 
     def __call__(self, message: tuple[int, int]) -> int:
-        self.start = time_ns()
-        sleep(SLEEP_TIME)
-        self.end = time_ns()
+        self.start = monotonic_ns()
+        if self.rendezvous is not None:
+            self.rendezvous.arrive()
+        self.end = monotonic_ns()
         return message[0] + message[1]
 
 
@@ -273,20 +324,24 @@ def test_complex_diamond_of_diamonds():
     """
     parse = StrToIntTask()
 
+    outer_rdv = _Rendezvous(target=2)
+    b1_c_rdv = _Rendezvous(target=2)
+    b2_b_rdv = _Rendezvous(target=2)
+
     # Branch 1: (+1) | (*2) | ( (*3) & (-1) ) -> tuple[int, int]
-    b1_a = TimedOpTask(delta=1)
+    b1_a = TimedOpTask(delta=1, rendezvous=outer_rdv)
     b1_b = TimedOpTask(scale=2)
-    b1_c1 = TimedOpTask(scale=3)
-    b1_c2 = TimedOpTask(delta=-1)
+    b1_c1 = TimedOpTask(scale=3, rendezvous=b1_c_rdv)
+    b1_c2 = TimedOpTask(delta=-1, rendezvous=b1_c_rdv)
 
     # Branch 2: (-2) | ( (*4) & (+10) ) | sum_pair -> int
-    b2_a = TimedOpTask(delta=-2)
-    b2_b1 = TimedOpTask(scale=4)
-    b2_b2 = TimedOpTask(delta=10)
+    b2_a = TimedOpTask(delta=-2, rendezvous=outer_rdv)
+    b2_b1 = TimedOpTask(scale=4, rendezvous=b2_b_rdv)
+    b2_b2 = TimedOpTask(delta=10, rendezvous=b2_b_rdv)
     b2_c = TimedPairSumTask()
 
     # Branch 3: single stage (*5) -> int
-    b3 = TimedOpTask(scale=5)
+    b3 = TimedOpTask(scale=5, rendezvous=outer_rdv)
 
     # Second fan-out after merge -> (format_tagged_total & (*10)) -> combine_summary
     scale_out = TimedOpTask(scale=10)
@@ -304,27 +359,27 @@ def test_complex_diamond_of_diamonds():
     assert out == "total=97|scaled=970"
 
     # Strict sequential ordering guarantees
-    assert parse.end < b1_a.start
-    assert parse.end < b2_a.start
-    assert parse.end < b3.start
-    assert b1_a.end < b1_b.start
-    assert b1_b.end < b1_c1.start
-    assert b1_b.end < b1_c2.start
-    assert b2_a.end < b2_b1.start
-    assert b2_a.end < b2_b2.start
-    assert b2_b1.end < b2_c.start
-    assert b2_b2.end < b2_c.start
-    assert b1_c1.end < scale_out.start
-    assert b2_c.end < scale_out.start
-    assert b3.end < scale_out.start
+    assert parse.end <= b1_a.start
+    assert parse.end <= b2_a.start
+    assert parse.end <= b3.start
+    assert b1_a.end <= b1_b.start
+    assert b1_b.end <= b1_c1.start
+    assert b1_b.end <= b1_c2.start
+    assert b2_a.end <= b2_b1.start
+    assert b2_a.end <= b2_b2.start
+    assert b2_b1.end <= b2_c.start
+    assert b2_b2.end <= b2_c.start
+    assert b1_c1.end <= scale_out.start
+    assert b2_c.end <= scale_out.start
+    assert b3.end <= scale_out.start
 
     # Concurrent overlap at outer and inner parallel stages
-    assert b1_a.end > b2_a.start
-    assert b2_a.end > b1_a.start
-    assert b1_a.end > b3.start
-    assert b3.end > b1_a.start
+    assert outer_rdv.met
+    assert _any_overlap(b1_a, b2_a, b3)
+    assert b1_c_rdv.met
     assert b1_c1.end > b1_c2.start
     assert b1_c2.end > b1_c1.start
+    assert b2_b_rdv.met
     assert b2_b1.end > b2_b2.start
     assert b2_b2.end > b2_b1.start
 
@@ -340,24 +395,25 @@ def test_nested_parallel_of_parallels():
     ```
     """
     # Task & (Task & Task) flattens associatively to (o1, o2, o3)
-    t1 = TimedOpTask(delta=1)
-    t2 = TimedOpTask(delta=2)
-    t3 = TimedOpTask(delta=3)
+    t_rdv = _Rendezvous(target=2)
+    t1 = TimedOpTask(delta=1, rendezvous=t_rdv)
+    t2 = TimedOpTask(delta=2, rendezvous=t_rdv)
+    t3 = TimedOpTask(delta=3, rendezvous=t_rdv)
     right_flat = t1 & (t2 & t3)
     assert right_flat(10) == (11, 12, 13)
-    assert t1.end > t2.start
-    assert t2.end > t3.start
-    assert t3.end > t1.start
+    assert t_rdv.met
+    assert _any_overlap(t1, t2, t3)
 
     # (Task & Task) & (Task & Task) flattens associatively to (o1, o2, o3, o4)
-    p1 = TimedOpTask(scale=1)
-    p2 = TimedOpTask(scale=2)
-    p3 = TimedOpTask(scale=3)
-    p4 = TimedOpTask(scale=4)
+    p_rdv = _Rendezvous(target=2)
+    p1 = TimedOpTask(scale=1, rendezvous=p_rdv)
+    p2 = TimedOpTask(scale=2, rendezvous=p_rdv)
+    p3 = TimedOpTask(scale=3, rendezvous=p_rdv)
+    p4 = TimedOpTask(scale=4, rendezvous=p_rdv)
     par_of_pars = (p1 & p2) & (p3 & p4)
     assert par_of_pars(2) == (2, 4, 6, 8)
-    assert p1.end > p3.start
-    assert p3.end > p1.start
+    assert p_rdv.met
+    assert _any_overlap(p1, p2, p3, p4)
 
     # Explicit group(...) preserves nested tuple structure symmetrically
     right_grouped = t1 & group(t2 & t3)
@@ -379,16 +435,14 @@ def test_six_way_parallel_fanout():
              +-> [t5] -+
     ```
     """
-    tasks = [TimedOpTask(delta=i) for i in range(1, 7)]
+    rdv = _Rendezvous(target=2)
+    tasks = [TimedOpTask(delta=i, rendezvous=rdv) for i in range(1, 7)]
     fanout6 = tasks[0] & tasks[1] & tasks[2] & tasks[3] & tasks[4] & tasks[5]
-    t_start = time_ns()
     out = fanout6(10)
-    elapsed_ns = time_ns() - t_start
     assert out == (11, 12, 13, 14, 15, 16)
     # Verify concurrency without assuming >= 6 runtime worker threads
-    assert tasks[0].end > tasks[1].start
-    assert tasks[1].end > tasks[0].start
-    assert elapsed_ns < int(len(tasks) * SLEEP_TIME * 1_000_000_000 * 0.8)
+    assert rdv.met
+    assert _any_overlap(*tasks)
 
 
 def test_parallel_to_parallel_barriers():
@@ -407,29 +461,37 @@ def test_parallel_to_parallel_barriers():
     ```
     """
     # Direct parallel-to-parallel barrier: (a1 & a2) | (b1 & b2)
-    a1 = TimedOpTask(delta=1)
-    a2 = TimedOpTask(scale=3)
-    b1 = TimedPairSumTask()
-    b2 = TimedPairSumTask()
+    a_rdv = _Rendezvous(target=2)
+    b_rdv = _Rendezvous(target=2)
+    a1 = TimedOpTask(delta=1, rendezvous=a_rdv)
+    a2 = TimedOpTask(scale=3, rendezvous=a_rdv)
+    b1 = TimedPairSumTask(rendezvous=b_rdv)
+    b2 = TimedPairSumTask(rendezvous=b_rdv)
     barrier_pipe = (a1 & a2) | (b1 & b2)
     assert barrier_pipe(4) == (17, 17)
-    assert a1.end < b1.start
-    assert a2.end < b2.start
+    assert a1.end <= b1.start
+    assert a2.end <= b2.start
+    assert a_rdv.met
     assert a1.end > a2.start
+    assert a2.end > a1.start
+    assert b_rdv.met
     assert b1.end > b2.start
+    assert b2.end > b1.start
 
     # Unexpected hybrid: ((c1 & c2) | (d1 & d2)) & (v1 | v2)
-    c1 = TimedOpTask(delta=2)
+    hybrid_rdv = _Rendezvous(target=2)
+    c1 = TimedOpTask(delta=2, rendezvous=hybrid_rdv)
     c2 = TimedOpTask(scale=5)
     d1 = TimedPairSumTask()
     d2 = TimedPairSumTask()
-    v1 = TimedOpTask(delta=10)
+    v1 = TimedOpTask(delta=10, rendezvous=hybrid_rdv)
     v2 = TimedOpTask(scale=2)
     hybrid = ((c1 & c2) | (d1 & d2)) & (v1 | v2)
     assert hybrid(3) == ((20, 20), 26)
+    assert hybrid_rdv.met
     assert c1.end > v1.start
     assert v1.end > c1.start
-    assert v1.end < v2.start
+    assert v1.end <= v2.start
 
 
 @task

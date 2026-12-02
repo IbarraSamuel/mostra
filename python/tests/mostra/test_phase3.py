@@ -1,4 +1,5 @@
 from dataclasses import dataclass
+import threading
 from time import sleep
 
 import pytest
@@ -164,7 +165,7 @@ def test_retry_fallback_and_timeout():
         sleep(0.15)
         return x
 
-    guarded_ok = timeout(inc, seconds=1.0)
+    guarded_ok = timeout(inc, seconds=5.0)
     expected_guarded = 42
     assert guarded_ok(41) == expected_guarded
 
@@ -202,16 +203,16 @@ def test_introspection_mermaid_and_dot():
 
 def test_sequential_and_tracing_executors():
     @task
-    def slow_inc(x: int) -> int:
-        sleep(SLEEP_SHORT)
+    def seq_inc(x: int) -> int:
+        sleep(0.001)
         return x + 1
 
     @task
-    def slow_double(x: int) -> int:
-        sleep(SLEEP_SHORT)
+    def seq_double(x: int) -> int:
+        sleep(0.001)
         return x * 2
 
-    diamond = inc | (slow_inc & slow_double) | add_pair
+    diamond = inc | (seq_inc & seq_double) | add_pair
 
     seq = SequentialExecutor()
     expected_res = 20
@@ -224,13 +225,34 @@ def test_sequential_and_tracing_executors():
     assert len(seq_tracer.spans) == expected_spans
     assert seq_tracer.spans[1].end_ns <= seq_tracer.spans[2].start_ns
     assert seq_tracer.total_duration_ns() > 0
-    assert "slow_inc" in seq_tracer.format_report()
+    assert "seq_inc" in seq_tracer.format_report()
+
+    barrier = threading.Barrier(2, timeout=2.0)
+
+    @task
+    def slow_inc(x: int) -> int:
+        try:
+            barrier.wait()
+            sleep(0.001)
+        except threading.BrokenBarrierError:
+            pass
+        return x + 1
+
+    @task
+    def slow_double(x: int) -> int:
+        try:
+            barrier.wait()
+            sleep(0.001)
+        except threading.BrokenBarrierError:
+            pass
+        return x * 2
 
     par_tracer = TracingExecutor(sequential=False)
     assert par_tracer.run(inc | (slow_inc & slow_double) | add_pair, 5) == 19  # ruff: ignore[magic-value-comparison]
     assert len(par_tracer.spans) == expected_spans
     # Verify concurrent execution overlap between slow_inc and slow_double
     by_name = {s.stage: s for s in par_tracer.spans}
+    assert not barrier.broken
     assert by_name["slow_inc"].end_ns > by_name["slow_double"].start_ns
     assert by_name["slow_double"].end_ns > by_name["slow_inc"].start_ns
     assert expected_res > 0

@@ -39,7 +39,7 @@ def _backup_stage(x: Int) raises -> Int:
 
 
 def _slow_stage(x: Int) raises -> Int:
-    sleep(0.05)
+    sleep(0.15)
     return x + 1
 
 
@@ -93,10 +93,10 @@ def test_timeout_pass_and_exceed() raises:
     var fast = RaisingFn(_fast_stage)
     var slow = RaisingFn(_slow_stage)
 
-    var guarded_fast = timeout(fast, timeout_secs=1.0)
+    var guarded_fast = timeout(fast, timeout_secs=5.0)
     assert_equal(guarded_fast(41), 42)
 
-    var guarded_slow = timeout(slow, timeout_secs=0.01)
+    var guarded_slow = timeout(slow, timeout_secs=0.02)
     with assert_raises(contains="timed out"):
         _ = guarded_slow(41)
 

@@ -1,11 +1,12 @@
 """Tests for Mostra v2 compile-time pipelines (`mostra.pipeline.compt`)."""
 
+from std.atomic import Atomic
 from std.testing import TestSuite, assert_true, assert_equal
 from std.time import monotonic, sleep
 
 from mostra.pipeline.compt import F, Unit, group
 
-comptime TIME = 0.05
+comptime RENDEZVOUS_TIMEOUT_NS = 2_000_000_000
 
 
 def add_k[k: Int](x: Int) -> Int:
@@ -41,23 +42,34 @@ def to_str(x: Int) -> String:
 
 
 def unit_sleep():
-    sleep(TIME)
+    sleep(0.001)
 
 
 def test_comptime_parallel_overlap() raises:
-    def timed(v: NoneType) -> Tuple[Int, Int]:
+    def timed(
+        counter: Pointer[Atomic[Int64], MutUntrackedOrigin],
+    ) -> Tuple[Int, Int]:
         var start = monotonic()
-        sleep(TIME)
+        _ = counter[].fetch_add(1)
+        var deadline = monotonic() + RENDEZVOUS_TIMEOUT_NS
+        while (counter[].load() < 2) and (monotonic() < deadline):
+            sleep(0.0005)
+        if counter[].load() >= 2:
+            sleep(0.001)
         var end = monotonic()
         return start, end
 
+    var arrived = Atomic[Int64](0)
+    var arrived_ptr = Pointer(to=arrived).unsafe_origin_cast[
+        MutUntrackedOrigin
+    ]()
     comptime graph = F[timed] & F[timed] & F[timed]
-    var p1, p2, p3 = graph.run(None)
+    var p1, p2, p3 = graph.run(arrived_ptr)
 
-    assert_true(p1[0] < p2[1])
-    assert_true(p2[0] < p1[1])
-    assert_true(p2[0] < p3[1])
-    assert_true(p3[0] < p2[1])
+    var overlap_12 = p1[0] < p2[1] and p2[0] < p1[1]
+    var overlap_23 = p2[0] < p3[1] and p3[0] < p2[1]
+    var overlap_13 = p1[0] < p3[1] and p3[0] < p1[1]
+    assert_true(overlap_12 or overlap_23 or overlap_13)
 
 
 def test_comptime_full_associative_flattening() raises:

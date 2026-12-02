@@ -163,21 +163,46 @@ struct ListSink(OutputSink):
         self.items.append(item)
 
 
+comptime _RENDEZVOUS_TIMEOUT_NS = 2_000_000_000
+
+
+def _wait_rendezvous(
+    arrived: Optional[Pointer[Atomic[Int64], MutUntrackedOrigin]], target: Int64
+):
+    if arrived and target > 0:
+        var ptr = arrived.value()
+        _ = ptr[].fetch_add(1)
+        var deadline = monotonic() + _RENDEZVOUS_TIMEOUT_NS
+        while (ptr[].load() < target) and (monotonic() < deadline):
+            sleep(0.0005)
+        if ptr[].load() >= target:
+            sleep(0.001)
+
+
 struct OrderedMutStage(stateful.MutStage, Movable):
     var count: Int
     var step: Int
     var start: Int
     var end: Int
+    var arrived: Optional[Pointer[Atomic[Int64], MutUntrackedOrigin]]
+    var target: Int64
 
-    def __init__(out self, step: Int = 1):
+    def __init__(
+        out self,
+        step: Int = 1,
+        arrived: Optional[Pointer[Atomic[Int64], MutUntrackedOrigin]] = None,
+        target: Int64 = 0,
+    ):
         self.count = 0
         self.step = step
         self.start = 0
         self.end = 0
+        self.arrived = arrived
+        self.target = target
 
     def __call__(mut self):
         self.start = monotonic()
-        sleep(0.05)
+        _wait_rendezvous(self.arrived, self.target)
         self.count += self.step
         self.end = monotonic()
 
@@ -187,18 +212,30 @@ struct OrderedAsyncMutStage(async_stage.AsyncMutStage, Movable):
     var step: Int
     var start: Int
     var end: Int
+    var arrived: Optional[Pointer[Atomic[Int64], MutUntrackedOrigin]]
+    var target: Int64
 
-    def __init__(out self, step: Int = 1):
+    def __init__(
+        out self,
+        step: Int = 1,
+        arrived: Optional[Pointer[Atomic[Int64], MutUntrackedOrigin]] = None,
+        target: Int64 = 0,
+    ):
         self.count = 0
         self.step = step
         self.start = 0
         self.end = 0
+        self.arrived = arrived
+        self.target = target
 
-    __async def __call__(mut self):
+    def _exec(mut self):
         self.start = monotonic()
-        sleep(0.05)
+        _wait_rendezvous(self.arrived, self.target)
         self.count += self.step
         self.end = monotonic()
+
+    __async def __call__(mut self):
+        self._exec()
 
 
 # ===----------------------------------------------------------------------=== #
@@ -812,15 +849,20 @@ def test_bounded_and_tracing_executors_edge_cases() raises:
 
 
 def test_stateful_stage_order_and_mutation_counts() raises:
+    var arrived = Atomic[Int64](0)
+    var arrived_ptr = Pointer(to=arrived).unsafe_origin_cast[
+        MutUntrackedOrigin
+    ]()
     var a = OrderedMutStage(1)
-    var b = OrderedMutStage(10)
-    var c = OrderedMutStage(100)
+    var b = OrderedMutStage(10, arrived_ptr, 2)
+    var c = OrderedMutStage(100, arrived_ptr, 2)
     var d = OrderedMutStage(1000)
 
     var par = b & c
     var pipe = a | (par^) | d
 
     for run_idx in range(1, 4):
+        arrived.store(0)
         pipe()
         assert_equal(a.count, 1 * run_idx)
         assert_equal(b.count, 10 * run_idx)
@@ -837,15 +879,20 @@ def test_stateful_stage_order_and_mutation_counts() raises:
 
 
 def test_stateful_async_stage_order_and_mutation_counts() raises:
+    var arrived = Atomic[Int64](0)
+    var arrived_ptr = Pointer(to=arrived).unsafe_origin_cast[
+        MutUntrackedOrigin
+    ]()
     var a = OrderedAsyncMutStage(1)
-    var b = OrderedAsyncMutStage(10)
-    var c = OrderedAsyncMutStage(100)
+    var b = OrderedAsyncMutStage(10, arrived_ptr, 2)
+    var c = OrderedAsyncMutStage(100, arrived_ptr, 2)
     var d = OrderedAsyncMutStage(1000)
 
     var par = b & c
     var pipe = a | (par^) | d
 
     for run_idx in range(1, 4):
+        arrived.store(0)
         pipe.run()
         assert_equal(a.count, 1 * run_idx)
         assert_equal(b.count, 10 * run_idx)

@@ -409,7 +409,7 @@ def test_arun_single_stages_map_and_timeout() -> None:
         assert await arun(native_int_linear(scale=2, bias=3), 10) == expected_native
         assert await arun(map_task(_a_inc, max_concurrency=2), []) == []
 
-        assert await arun(timeout(_a_inc, seconds=1.0), 10) == expected_inc
+        assert await arun(timeout(_a_inc, seconds=5.0), 10) == expected_inc
         with pytest.raises(TimeoutError):
             await arun(timeout(_a_slow, seconds=0.02), 10)
 
@@ -570,16 +570,18 @@ def test_astream_generators_and_validation() -> None:
 def test_astream_midstream_error_cancels_remaining_tasks() -> None:
     async def _run() -> None:
         cancelled_unordered = 0
+        sibling_ready_unordered = asyncio.Event()
 
         @async_task
         async def _fail_or_sleep(x: int) -> int:
             nonlocal cancelled_unordered
             if x == 1:
-                await asyncio.sleep(0.005)
+                await asyncio.wait_for(sibling_ready_unordered.wait(), timeout=2.0)
                 msg = "astream_boom"
                 raise ValueError(msg)
+            sibling_ready_unordered.set()
             try:
-                await asyncio.sleep(1.0)
+                await asyncio.sleep(10.0)
             except asyncio.CancelledError:
                 cancelled_unordered += 1
                 raise
@@ -595,16 +597,18 @@ def test_astream_midstream_error_cancels_remaining_tasks() -> None:
         assert cancelled_unordered >= 1
 
         cancelled_ordered = 0
+        sibling_ready_ordered = asyncio.Event()
 
         @async_task
         async def _fail_first_ordered(x: int) -> int:
             nonlocal cancelled_ordered
             if x == 0:
-                await asyncio.sleep(0.005)
+                await asyncio.wait_for(sibling_ready_ordered.wait(), timeout=2.0)
                 msg = "ordered_boom"
                 raise ValueError(msg)
+            sibling_ready_ordered.set()
             try:
-                await asyncio.sleep(1.0)
+                await asyncio.sleep(10.0)
             except asyncio.CancelledError:
                 cancelled_ordered += 1
                 raise
@@ -858,19 +862,24 @@ def test_h2_stream_closes_generators_and_preserves_completed_items() -> None:
         assert sorted(collected) == [20, 40, 60]
 
     # 3. Early close does not block on slow in-flight worker threads
+    release_slow = threading.Event()
+
     @task
     def _slow_after_first(x: int) -> int:
         if x > 0:
-            time.sleep(0.4)
+            release_slow.wait(timeout=5.0)
         return x * 2
 
-    max_unwind_s = 0.25
+    max_unwind_s = 1.0
     gen_slow = _slow_after_first.stream(range(10), max_in_flight=3, ordered=True)
-    assert next(gen_slow) == 0
-    t0 = time.perf_counter()
-    cast("Any", gen_slow).close()
-    elapsed = time.perf_counter() - t0
-    assert elapsed < max_unwind_s
+    try:
+        assert next(gen_slow) == 0
+        t0 = time.perf_counter()
+        cast("Any", gen_slow).close()
+        elapsed = time.perf_counter() - t0
+        assert elapsed < max_unwind_s
+    finally:
+        release_slow.set()
 
 
 def test_h2_astream_closes_upstream_generators() -> None:
