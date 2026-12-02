@@ -324,12 +324,13 @@ __async def _run_fn_task_traced[
     *fns: FnTrait,
     in_orig: ImmOrigin,
     out_orig: MutOrigin,
-    t_orig: MutOrigin,
+    s_orig: MutOrigin,
+    e_orig: MutOrigin,
 ](
     in_ptr: Pointer[fns[0].I, in_orig],
     out_ptr: Pointer[Tuple[*fns.map[FnToOut]()].Ts[ci], out_orig],
-    start_ptr: Pointer[Int, t_orig],
-    end_ptr: Pointer[Int, t_orig],
+    start_ptr: Pointer[Int, s_orig],
+    end_ptr: Pointer[Int, e_orig],
 ):
     comptime to = downcast[Tuple[*fns.map[FnToOut]()].Ts[ci], Movable]
     ref inp = rebind[fns[ci].I](in_ptr[])
@@ -455,12 +456,8 @@ def par_exec_with[
                     var in_ptr = Pointer(to=val)
                     comptime for ci in range(last):
                         var out_ptr = Pointer(to=o[ci])
-                        var s_ptr = Pointer(to=starts[ci]).unsafe_origin_cast[
-                            MutUntrackedOrigin
-                        ]()
-                        var e_ptr = Pointer(to=ends[ci]).unsafe_origin_cast[
-                            MutUntrackedOrigin
-                        ]()
+                        var s_ptr = Pointer(to=starts[ci])
+                        var e_ptr = Pointer(to=ends[ci])
                         tg.create_task(
                             _run_fn_task_traced[ci, *fns](
                                 in_ptr, out_ptr, s_ptr, e_ptr
@@ -524,12 +521,8 @@ def par_exec_with[
                         comptime for ci in range(N):
                             if ci >= wave_start and ci < last_in_wave:
                                 var out_ptr = Pointer(to=o[ci])
-                                var s_ptr = Pointer(
-                                    to=starts[ci]
-                                ).unsafe_origin_cast[MutUntrackedOrigin]()
-                                var e_ptr = Pointer(
-                                    to=ends[ci]
-                                ).unsafe_origin_cast[MutUntrackedOrigin]()
+                                var s_ptr = Pointer(to=starts[ci])
+                                var e_ptr = Pointer(to=ends[ci])
                                 tg.create_task(
                                     _run_fn_task_traced[ci, *fns](
                                         in_ptr, out_ptr, s_ptr, e_ptr

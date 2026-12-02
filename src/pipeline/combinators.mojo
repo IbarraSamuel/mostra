@@ -328,13 +328,14 @@ __async def _run_zip_branch_traced[
     s_orig: ImmOrigin,
     in_orig: ImmOrigin,
     out_orig: MutOrigin,
-    t_orig: MutOrigin,
+    s_t_orig: MutOrigin,
+    e_t_orig: MutOrigin,
 ](
     stage_ptr: Pointer[S, s_orig],
     in_ptr: Pointer[InT, in_orig],
     out_ptr: Pointer[S.O, out_orig],
-    start_ptr: Pointer[Int, t_orig],
-    end_ptr: Pointer[Int, t_orig],
+    start_ptr: Pointer[Int, s_t_orig],
+    end_ptr: Pointer[Int, e_t_orig],
 ):
     start_ptr[] = perf_counter_ns()
     out_ptr.unsafe_write(stage_ptr[](rebind[S.I](in_ptr[])))
@@ -444,12 +445,8 @@ struct Zip2[
                         self.s1,
                         p0,
                         Pointer(to=out[0]),
-                        Pointer(to=starts[0]).unsafe_origin_cast[
-                            MutUntrackedOrigin
-                        ](),
-                        Pointer(to=ends[0]).unsafe_origin_cast[
-                            MutUntrackedOrigin
-                        ](),
+                        Pointer(to=starts[0]),
+                        Pointer(to=ends[0]),
                     )
                 )
                 starts[1] = perf_counter_ns()
@@ -577,12 +574,8 @@ struct Zip3[
                             self.s1,
                             p0,
                             Pointer(to=out[0]),
-                            Pointer(to=starts[0]).unsafe_origin_cast[
-                                MutUntrackedOrigin
-                            ](),
-                            Pointer(to=ends[0]).unsafe_origin_cast[
-                                MutUntrackedOrigin
-                            ](),
+                            Pointer(to=starts[0]),
+                            Pointer(to=ends[0]),
                         )
                     )
                     tg.create_task(
@@ -590,12 +583,8 @@ struct Zip3[
                             self.s2,
                             p1,
                             Pointer(to=out[1]),
-                            Pointer(to=starts[1]).unsafe_origin_cast[
-                                MutUntrackedOrigin
-                            ](),
-                            Pointer(to=ends[1]).unsafe_origin_cast[
-                                MutUntrackedOrigin
-                            ](),
+                            Pointer(to=starts[1]),
+                            Pointer(to=ends[1]),
                         )
                     )
                     starts[2] = perf_counter_ns()
@@ -644,12 +633,8 @@ struct Zip3[
                                 self.s1,
                                 p0,
                                 Pointer(to=out[0]),
-                                Pointer(to=starts[0]).unsafe_origin_cast[
-                                    MutUntrackedOrigin
-                                ](),
-                                Pointer(to=ends[0]).unsafe_origin_cast[
-                                    MutUntrackedOrigin
-                                ](),
+                                Pointer(to=starts[0]),
+                                Pointer(to=ends[0]),
                             )
                         )
                         starts[1] = perf_counter_ns()
@@ -671,12 +656,8 @@ struct Zip3[
                                 self.s1,
                                 p0,
                                 Pointer(to=out[0]),
-                                Pointer(to=starts[0]).unsafe_origin_cast[
-                                    MutUntrackedOrigin
-                                ](),
-                                Pointer(to=ends[0]).unsafe_origin_cast[
-                                    MutUntrackedOrigin
-                                ](),
+                                Pointer(to=starts[0]),
+                                Pointer(to=ends[0]),
                             )
                         )
                         tg.create_task(
@@ -684,12 +665,8 @@ struct Zip3[
                                 self.s2,
                                 p1,
                                 Pointer(to=out[1]),
-                                Pointer(to=starts[1]).unsafe_origin_cast[
-                                    MutUntrackedOrigin
-                                ](),
-                                Pointer(to=ends[1]).unsafe_origin_cast[
-                                    MutUntrackedOrigin
-                                ](),
+                                Pointer(to=starts[1]),
+                                Pointer(to=ends[1]),
                             )
                         )
                         starts[2] = perf_counter_ns()

@@ -416,13 +416,14 @@ struct Parallel[
         i: Int,
         in_orig: ImmOrigin,
         out_orig: MutOrigin,
-        t_orig: MutOrigin,
+        s_orig: MutOrigin,
+        e_orig: MutOrigin,
     ](
         task_ptr: Pointer[Self.elements[i], Self.origin],
         in_ptr: Pointer[Self.I, in_orig],
         out_ptr: Pointer[Self.O.Ts[i], out_orig],
-        start_ptr: Pointer[Int, t_orig],
-        end_ptr: Pointer[Int, t_orig],
+        start_ptr: Pointer[Int, s_orig],
+        end_ptr: Pointer[Int, e_orig],
     ):
         comptime to = downcast[Self.O.Ts[i], Movable]
         ref in_value = rebind[Self.elements[i].I](in_ptr[])
@@ -531,12 +532,8 @@ struct Parallel[
                                 Pointer[Self.elements[i], origin=Self.origin]
                             ](self.tasks[i])
                             var out_ptr = Pointer(to=_out_tp[i])
-                            var s_ptr = Pointer(
-                                to=starts[i]
-                            ).unsafe_origin_cast[MutUntrackedOrigin]()
-                            var e_ptr = Pointer(
-                                to=ends[i]
-                            ).unsafe_origin_cast[MutUntrackedOrigin]()
+                            var s_ptr = Pointer(to=starts[i])
+                            var e_ptr = Pointer(to=ends[i])
                             tg.create_task(
                                 Self._run_elem_traced[i](
                                     task_i, in_ptr, out_ptr, s_ptr, e_ptr
@@ -614,12 +611,8 @@ struct Parallel[
                                         ]
                                     ](self.tasks[i])
                                     var out_ptr = Pointer(to=_out_tp[i])
-                                    var s_ptr = Pointer(
-                                        to=starts[i]
-                                    ).unsafe_origin_cast[MutUntrackedOrigin]()
-                                    var e_ptr = Pointer(
-                                        to=ends[i]
-                                    ).unsafe_origin_cast[MutUntrackedOrigin]()
+                                    var s_ptr = Pointer(to=starts[i])
+                                    var e_ptr = Pointer(to=ends[i])
                                     tg.create_task(
                                         Self._run_elem_traced[i](
                                             task_i,
@@ -1058,13 +1051,14 @@ struct OwnedParallel[*elements: _MovableStage](Stage, Movable):
         task_orig: ImmOrigin,
         in_orig: ImmOrigin,
         out_orig: MutOrigin,
-        t_orig: MutOrigin,
+        s_orig: MutOrigin,
+        e_orig: MutOrigin,
     ](
         task_ptr: Pointer[Self.elements[i], task_orig],
         in_ptr: Pointer[Self.I, in_orig],
         out_ptr: Pointer[Self.O.Ts[i], out_orig],
-        start_ptr: Pointer[Int, t_orig],
-        end_ptr: Pointer[Int, t_orig],
+        start_ptr: Pointer[Int, s_orig],
+        end_ptr: Pointer[Int, e_orig],
     ):
         comptime to = downcast[Self.O.Ts[i], Movable]
         ref in_value = rebind[Self.elements[i].I](in_ptr[])
@@ -1153,12 +1147,8 @@ struct OwnedParallel[*elements: _MovableStage](Stage, Movable):
                         comptime for i in range(last):
                             var task_ptr = Pointer(to=self.tasks[i])
                             var out_ptr = Pointer(to=_out_tp[i])
-                            var s_ptr = Pointer(
-                                to=starts[i]
-                            ).unsafe_origin_cast[MutUntrackedOrigin]()
-                            var e_ptr = Pointer(
-                                to=ends[i]
-                            ).unsafe_origin_cast[MutUntrackedOrigin]()
+                            var s_ptr = Pointer(to=starts[i])
+                            var e_ptr = Pointer(to=ends[i])
                             tg.create_task(
                                 Self._run_elem_traced[i](
                                     task_ptr, in_ptr, out_ptr, s_ptr, e_ptr
@@ -1223,12 +1213,8 @@ struct OwnedParallel[*elements: _MovableStage](Stage, Movable):
                                 if i >= wave_start and i < last_in_wave:
                                     var task_ptr = Pointer(to=self.tasks[i])
                                     var out_ptr = Pointer(to=_out_tp[i])
-                                    var s_ptr = Pointer(
-                                        to=starts[i]
-                                    ).unsafe_origin_cast[MutUntrackedOrigin]()
-                                    var e_ptr = Pointer(
-                                        to=ends[i]
-                                    ).unsafe_origin_cast[MutUntrackedOrigin]()
+                                    var s_ptr = Pointer(to=starts[i])
+                                    var e_ptr = Pointer(to=ends[i])
                                     tg.create_task(
                                         Self._run_elem_traced[i](
                                             task_ptr,

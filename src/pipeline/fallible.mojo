@@ -397,9 +397,7 @@ struct RaisingParallel[
                 self.tasks[i]
             )
             var out_ptr = Pointer(to=_out_tp[i])
-            var err_ptr = Pointer(to=errors[i]).unsafe_origin_cast[
-                MutUntrackedOrigin
-            ]()
+            var err_ptr = Pointer(to=errors[i])
             tg.create_task(Self._run_elem[i](task_i, in_ptr, out_ptr, err_ptr))
 
         # Execute branch N-1 inline on caller thread; MUST catch before tg.wait()
