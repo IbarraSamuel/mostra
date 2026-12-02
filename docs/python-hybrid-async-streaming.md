@@ -27,7 +27,7 @@ def add_ten(x: int) -> int:
 def summarize(a: int, b: int) -> str:
     return f"double={a}, plus10={b}"
 
-# Directly callable, immutable graph
+# Directly callable, immutable graph:
 pipeline = parse_int | (double & add_ten) | summarize
 assert pipeline("5") == "double=10, plus10=15"
 
