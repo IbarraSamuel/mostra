@@ -190,5 +190,31 @@ def test_compt_pipeline_executors() raises:
     assert_equal(len(tracer.spans), 5)
 
 
+def test_executor_accesses_refinements() raises:
+    # BoundedExecutor no-op hooks refine `mut self` to `__accesses(none self)`.
+    var bounded = BoundedExecutor(max_workers=4)
+    ref limit_ref = bounded.max_workers
+    var tok = bounded.on_stage_start("s")
+    bounded.on_stage_end("s", tok)
+    bounded.record_span("s", 10, 20)
+    assert_equal(limit_ref, 4)
+
+    # TracingExecutor.on_stage_start only mutates `inner` and `_inner_tokens`,
+    # so existing interior references into `spans` remain valid across it.
+    var tracer = TracingExecutor()
+    tracer.record_span("first", 100, 250)
+    ref first_span = tracer.spans[0]
+    var start_tok = tracer.on_stage_start("second")
+    assert_equal(first_span.duration_ns(), 150)
+
+    # Conversely, `record_span` only mutates `inner` and `spans`, so interior
+    # references into `_inner_tokens` remain valid across it.
+    ref tok_ref = tracer._inner_tokens[0]
+    tracer.record_span("third", 300, 500)
+    assert_equal(tok_ref, 0)
+    tracer.on_stage_end("second", start_tok)
+    assert_equal(len(tracer.spans), 3)
+
+
 def main() raises:
     TestSuite.discover_tests[__functions_in_module()]().run()

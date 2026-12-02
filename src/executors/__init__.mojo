@@ -125,7 +125,9 @@ struct AsyncRTExecutor(Executor, Copyable, Movable, TrivialRegisterPassable):
         """
         return Self.IS_TRACING
 
-    def on_stage_start(mut self, name: StaticString) -> Int:
+    def on_stage_start(mut self, name: StaticString) -> Int __accesses(
+        none self
+    ):
         """No-op start hook.
 
         Args:
@@ -136,7 +138,9 @@ struct AsyncRTExecutor(Executor, Copyable, Movable, TrivialRegisterPassable):
         """
         return 0
 
-    def on_stage_end(mut self, name: StaticString, token: Int):
+    def on_stage_end(mut self, name: StaticString, token: Int) __accesses(
+        none self
+    ):
         """No-op end hook.
 
         Args:
@@ -145,7 +149,9 @@ struct AsyncRTExecutor(Executor, Copyable, Movable, TrivialRegisterPassable):
         """
         pass
 
-    def record_span(mut self, name: StaticString, start_ns: Int, end_ns: Int):
+    def record_span(
+        mut self, name: StaticString, start_ns: Int, end_ns: Int
+    ) __accesses(none self):
         """No-op span recorder.
 
         Args:
@@ -187,7 +193,9 @@ struct SequentialExecutor(Executor, Copyable, Movable, TrivialRegisterPassable):
         """
         return Self.IS_TRACING
 
-    def on_stage_start(mut self, name: StaticString) -> Int:
+    def on_stage_start(mut self, name: StaticString) -> Int __accesses(
+        none self
+    ):
         """No-op start hook.
 
         Args:
@@ -198,7 +206,9 @@ struct SequentialExecutor(Executor, Copyable, Movable, TrivialRegisterPassable):
         """
         return 0
 
-    def on_stage_end(mut self, name: StaticString, token: Int):
+    def on_stage_end(mut self, name: StaticString, token: Int) __accesses(
+        none self
+    ):
         """No-op end hook.
 
         Args:
@@ -207,7 +217,9 @@ struct SequentialExecutor(Executor, Copyable, Movable, TrivialRegisterPassable):
         """
         pass
 
-    def record_span(mut self, name: StaticString, start_ns: Int, end_ns: Int):
+    def record_span(
+        mut self, name: StaticString, start_ns: Int, end_ns: Int
+    ) __accesses(none self):
         """No-op span recorder.
 
         Args:
@@ -255,7 +267,9 @@ struct BoundedExecutor(Executor, Copyable, Movable, TrivialRegisterPassable):
         """
         return Self.IS_TRACING
 
-    def on_stage_start(mut self, name: StaticString) -> Int:
+    def on_stage_start(mut self, name: StaticString) -> Int __accesses(
+        none self
+    ):
         """No-op start hook.
 
         Args:
@@ -266,7 +280,9 @@ struct BoundedExecutor(Executor, Copyable, Movable, TrivialRegisterPassable):
         """
         return 0
 
-    def on_stage_end(mut self, name: StaticString, token: Int):
+    def on_stage_end(mut self, name: StaticString, token: Int) __accesses(
+        none self
+    ):
         """No-op end hook.
 
         Args:
@@ -275,7 +291,9 @@ struct BoundedExecutor(Executor, Copyable, Movable, TrivialRegisterPassable):
         """
         pass
 
-    def record_span(mut self, name: StaticString, start_ns: Int, end_ns: Int):
+    def record_span(
+        mut self, name: StaticString, start_ns: Int, end_ns: Int
+    ) __accesses(none self):
         """No-op span recorder.
 
         Args:
@@ -341,7 +359,9 @@ struct TracingExecutor[Inner: Executor & Movable & Deinitable = AsyncRTExecutor]
         """
         return Self.IS_TRACING
 
-    def on_stage_start(mut self, name: StaticString) -> Int:
+    def on_stage_start(mut self, name: StaticString) -> Int __accesses(
+        mut self.inner, mut self._inner_tokens
+    ):
         """Capture start timestamp before stage execution.
 
         Args:
@@ -367,7 +387,9 @@ struct TracingExecutor[Inner: Executor & Movable & Deinitable = AsyncRTExecutor]
         self.inner.on_stage_end(name, inner_token)
         self.spans.append(TraceSpan(name, token, end_ns))
 
-    def record_span(mut self, name: StaticString, start_ns: Int, end_ns: Int):
+    def record_span(
+        mut self, name: StaticString, start_ns: Int, end_ns: Int
+    ) __accesses(mut self.inner, mut self.spans):
         """Append a pre-measured span from a parallel branch.
 
         Args:
