@@ -646,8 +646,10 @@ struct _PlanEntry(Copyable, Defaultable, Movable, TrivialRegisterPassable):
         self.all_short_arith = False
 
 
-def _eval_native_ops(
-    ops_base: Pointer[_NativeOp, ImmUntrackedOrigin],
+def _eval_native_ops[
+    ops_orig: ImmOrigin
+](
+    ops_base: Pointer[_NativeOp, ops_orig],
     op_start: Int,
     op_len: Int,
     input: NativeValue,
@@ -670,8 +672,10 @@ def _eval_native_ops(
     return _NativeEvalResult(cur, 0)
 
 
-def _validate_native_chain_kinds(
-    ops_base: Pointer[_NativeOp, ImmUntrackedOrigin],
+def _validate_native_chain_kinds[
+    ops_orig: ImmOrigin
+](
+    ops_base: Pointer[_NativeOp, ops_orig],
     op_start: Int,
     op_len: Int,
 ) -> Int32:
@@ -1341,16 +1345,20 @@ def _pycapsule_is_valid(capsule: PyObjectPtr, var name: String) -> Bool:
     ref cpython = Python().cpython()
     var fn_ptr = cpython.lib.borrow().get_function[
         def(
-            PyObjectPtr, Pointer[c_char, ImmAnyOrigin]
+            PyObjectPtr, Pointer[c_char, ImmUntrackedOrigin]
         ) thin abi("C") -> c_int
     ]("PyCapsule_IsValid")
-    return (
+    var valid = (
         fn_ptr(
             capsule,
-            name.as_c_string_span().ptr().as_unsafe_any_origin(),
+            name.as_c_string_span()
+            .ptr()
+            .unsafe_origin_cast[ImmUntrackedOrigin](),
         )
         != 0
     )
+    keep(name)
+    return valid
 
 
 def _get_exc_global(exc_name: String) -> PyObjectPtr:
@@ -1935,8 +1943,10 @@ def _box_from_arrow(var buf: ArrowBuffer) -> _CallResult:
         return _CallResult(error=_make_py_error("RuntimeError", String(e)))
 
 
-def _eval_arrow_ops(
-    ops_base: Pointer[_NativeOp, ImmUntrackedOrigin],
+def _eval_arrow_ops[
+    ops_orig: ImmOrigin
+](
+    ops_base: Pointer[_NativeOp, ops_orig],
     op_start: Int,
     op_len: Int,
     input: ArrowBuffer,
@@ -1987,7 +1997,12 @@ def _eval_arrow_ops(
                 var flt_ptr = Pointer(to=cur.float_data).unsafe_origin_cast[
                     MutUntrackedOrigin
                 ]()
-                var gpu_st = gpu_flt_fn(ops_base, idx, run_end, flt_ptr)
+                var gpu_st = gpu_flt_fn(
+                    ops_base.unsafe_origin_cast[ImmUntrackedOrigin](),
+                    idx,
+                    run_end,
+                    flt_ptr,
+                )
                 if gpu_st == 0:
                     idx = run_end
                     continue
@@ -2251,13 +2266,10 @@ struct NativeStage(Copyable, Movable, Writable):
             if case .some(exc) = unboxed_arr[1]:
                 return _CallResult(error=exc)
             var in_buf = unboxed_arr[0].copy()
-            var op_ptr = Pointer(to=op).as_imm().unsafe_origin_cast[
-                ImmUntrackedOrigin
-            ]()
+            var op_ptr = Pointer(to=op).as_imm()
             var arr_res: _ArrowEvalResult
             with GILReleased(Python()):
                 arr_res = _eval_arrow_ops(op_ptr, 0, 1, in_buf)
-            keep(op)
             if arr_res.status != 0:
                 return _CallResult(
                     error=_native_status_to_error(arr_res.status)
@@ -2674,11 +2686,16 @@ def _tp_init_task_group(
         return -1
 
 
-__async def _run_py_callable_task(
-    task_ptr: Pointer[PythonObject, ImmUntrackedOrigin],
-    msg_ptr: Pointer[PythonObject, ImmUntrackedOrigin],
-    out_ptr: Pointer[PythonObject, MutUntrackedOrigin],
-    err_ptr: Pointer[Optional[PythonObject], MutUntrackedOrigin],
+__async def _run_py_callable_task[
+    task_orig: ImmOrigin,
+    msg_orig: ImmOrigin,
+    out_orig: MutOrigin,
+    err_orig: MutOrigin,
+](
+    task_ptr: Pointer[PythonObject, task_orig],
+    msg_ptr: Pointer[PythonObject, msg_orig],
+    out_ptr: Pointer[PythonObject, out_orig],
+    err_ptr: Pointer[Optional[PythonObject], err_orig],
 ):
     with GILAcquired(Python()):
         var res = _invoke_py_callable(task_ptr[], msg_ptr[])
@@ -2688,11 +2705,16 @@ __async def _run_py_callable_task(
             out_ptr[] = res.value
 
 
-__async def _run_nested_group_task(
-    task_ptr: Pointer[PythonObject, ImmUntrackedOrigin],
-    msg_ptr: Pointer[PythonObject, ImmUntrackedOrigin],
-    out_ptr: Pointer[PythonObject, MutUntrackedOrigin],
-    err_ptr: Pointer[Optional[PythonObject], MutUntrackedOrigin],
+__async def _run_nested_group_task[
+    task_orig: ImmOrigin,
+    msg_orig: ImmOrigin,
+    out_orig: MutOrigin,
+    err_orig: MutOrigin,
+](
+    task_ptr: Pointer[PythonObject, task_orig],
+    msg_ptr: Pointer[PythonObject, msg_orig],
+    out_ptr: Pointer[PythonObject, out_orig],
+    err_ptr: Pointer[Optional[PythonObject], err_orig],
 ):
     with GILAcquired(Python()):
         var res = _invoke_nested_group(task_ptr[], msg_ptr[])
@@ -2702,34 +2724,46 @@ __async def _run_nested_group_task(
             out_ptr[] = res.value
 
 
-__async def _run_native_ops_task(
-    ops_base: Pointer[_NativeOp, ImmUntrackedOrigin],
+__async def _run_native_ops_task[
+    ops_orig: ImmOrigin,
+    out_orig: MutOrigin,
+](
+    ops_base: Pointer[_NativeOp, ops_orig],
     op_start: Int,
     op_len: Int,
     input: NativeValue,
-    out_ptr: Pointer[_NativeEvalResult, MutUntrackedOrigin],
+    out_ptr: Pointer[_NativeEvalResult, out_orig],
 ):
     # Executes 100% GIL-free on Mojo's asyncrt worker pool.
     out_ptr[] = _eval_native_ops(ops_base, op_start, op_len, input)
 
 
-__async def _run_arrow_ops_task(
-    ops_base: Pointer[_NativeOp, ImmUntrackedOrigin],
+__async def _run_arrow_ops_task[
+    ops_orig: ImmOrigin,
+    in_orig: ImmOrigin,
+    out_orig: MutOrigin,
+](
+    ops_base: Pointer[_NativeOp, ops_orig],
     op_start: Int,
     op_len: Int,
-    in_ptr: Pointer[ArrowBuffer, ImmUntrackedOrigin],
-    out_ptr: Pointer[_ArrowEvalResult, MutUntrackedOrigin],
+    in_ptr: Pointer[ArrowBuffer, in_orig],
+    out_ptr: Pointer[_ArrowEvalResult, out_orig],
 ):
     # Executes 100% GIL-free (CPU or GPU) on Mojo's asyncrt worker pool.
     out_ptr[] = _eval_arrow_ops(ops_base, op_start, op_len, in_ptr[])
 
 
-__async def _run_native_map_worker(
-    ops_base: Pointer[_NativeOp, ImmUntrackedOrigin],
+__async def _run_native_map_worker[
+    ops_orig: ImmOrigin,
+    in_orig: ImmOrigin,
+    out_orig: MutOrigin,
+    next_orig: MutOrigin,
+](
+    ops_base: Pointer[_NativeOp, ops_orig],
     op_len: Int,
-    in_base: Pointer[NativeValue, ImmUntrackedOrigin],
-    out_base: Pointer[_NativeEvalResult, MutUntrackedOrigin],
-    next_ptr: Pointer[Atomic[Int64], MutUntrackedOrigin],
+    in_base: Pointer[NativeValue, in_orig],
+    out_base: Pointer[_NativeEvalResult, out_orig],
+    next_ptr: Pointer[Atomic[Int64], next_orig],
     n: Int,
 ):
     while True:
@@ -2741,12 +2775,17 @@ __async def _run_native_map_worker(
         )
 
 
-__async def _run_arrow_map_worker(
-    ops_base: Pointer[_NativeOp, ImmUntrackedOrigin],
+__async def _run_arrow_map_worker[
+    ops_orig: ImmOrigin,
+    in_orig: ImmOrigin,
+    out_orig: MutOrigin,
+    next_orig: MutOrigin,
+](
+    ops_base: Pointer[_NativeOp, ops_orig],
     op_len: Int,
-    in_base: Pointer[ArrowBuffer, ImmUntrackedOrigin],
-    out_base: Pointer[_ArrowEvalResult, MutUntrackedOrigin],
-    next_ptr: Pointer[Atomic[Int64], MutUntrackedOrigin],
+    in_base: Pointer[ArrowBuffer, in_orig],
+    out_base: Pointer[_ArrowEvalResult, out_orig],
+    next_ptr: Pointer[Atomic[Int64], next_orig],
     n: Int,
 ):
     while True:
@@ -2787,9 +2826,7 @@ def _map_arrow_ops_py(
         )
 
     var op_len = len(ops)
-    var ops_base = ops.unsafe_ptr().as_imm().unsafe_origin_cast[
-        ImmUntrackedOrigin
-    ]()
+    var ops_base = ops.unsafe_ptr().as_imm()
     var valid_st = _validate_native_chain_kinds(ops_base, 0, op_len)
     if valid_st != 0:
         return _restore_python_exception(_native_status_to_error(valid_st))
@@ -2825,11 +2862,9 @@ def _map_arrow_ops_py(
             return PythonObject(from_owned=PyObjectPtr())
         return PythonObject(from_owned=empty_ptr)
 
-    var in_base = inputs.unsafe_ptr().as_imm().unsafe_origin_cast[
-        ImmUntrackedOrigin
-    ]()
+    var in_base = inputs.unsafe_ptr().as_imm()
     var outputs = List[_ArrowEvalResult](length=n, fill=_ArrowEvalResult())
-    var out_base = outputs.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
+    var out_base = outputs.unsafe_ptr()
 
     var workers = min(max_conc, n) if max_conc > 0 else min(
         max(num_logical_cores(), 1), n
@@ -2842,9 +2877,7 @@ def _map_arrow_ops_py(
                 )
     else:
         var next_idx = Atomic[Int64](0)
-        var next_ptr = Pointer(to=next_idx).unsafe_origin_cast[
-            MutUntrackedOrigin
-        ]()
+        var next_ptr = Pointer(to=next_idx)
         with GILReleased(Python()):
             var tg = TG()
             for _ in range(workers - 1):
@@ -2862,9 +2895,9 @@ def _map_arrow_ops_py(
                 )
             tg.wait()
         keep(next_idx)
-    keep(ops)
-    keep(inputs)
-    keep(outputs)
+        keep(ops)
+        keep(inputs)
+        keep(outputs)
 
     var list_ptr = cpython.PyList_New(Py_ssize_t(n))
     if not list_ptr:
@@ -2896,9 +2929,7 @@ def _map_native_ops_py(
     """Execute a pure-native `_NativeOp` chain across a Python iterable GIL-free."""
     if len(ops) > 0 and _is_arrow_kind(ops[0].input_kind()):
         return _map_arrow_ops_py(ops, items, max_concurrency_obj)
-    var ops_base_chk = ops.unsafe_ptr().as_imm().unsafe_origin_cast[
-        ImmUntrackedOrigin
-    ]()
+    var ops_base_chk = ops.unsafe_ptr().as_imm()
     var valid_st = _validate_native_chain_kinds(ops_base_chk, 0, len(ops))
     if valid_st != 0:
         return _restore_python_exception(_native_status_to_error(valid_st))
@@ -2956,14 +2987,10 @@ def _map_native_ops_py(
         return PythonObject(from_owned=empty_ptr)
 
     var op_len = len(ops)
-    var ops_base = ops.unsafe_ptr().as_imm().unsafe_origin_cast[
-        ImmUntrackedOrigin
-    ]()
-    var in_base = inputs.unsafe_ptr().as_imm().unsafe_origin_cast[
-        ImmUntrackedOrigin
-    ]()
+    var ops_base = ops.unsafe_ptr().as_imm()
+    var in_base = inputs.unsafe_ptr().as_imm()
     var outputs = List[_NativeEvalResult](unsafe_uninit_length=n)
-    var out_base = outputs.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
+    var out_base = outputs.unsafe_ptr()
 
     var workers = min(max_conc, n) if max_conc > 0 else min(
         max(num_logical_cores(), 1), n
@@ -2982,9 +3009,7 @@ def _map_native_ops_py(
                     )
     else:
         var next_idx = Atomic[Int64](0)
-        var next_ptr = Pointer(to=next_idx).unsafe_origin_cast[
-            MutUntrackedOrigin
-        ]()
+        var next_ptr = Pointer(to=next_idx)
         with GILReleased(Python()):
             var tg = TG()
             for _ in range(workers - 1):
@@ -4058,9 +4083,7 @@ struct TaskGroup(Movable, Writable):
     def _call_parallel_all_native(self, msg: PythonObject) -> _CallResult:
         """Ultra-fast zero-Python-list path for `ALL_NATIVE` parallel fan-outs."""
         var count = len(self._plan_entries)
-        var ops_base = self._plan_ops.unsafe_ptr().as_imm().unsafe_origin_cast[
-            ImmUntrackedOrigin
-        ]()
+        var ops_base = self._plan_ops.unsafe_ptr().as_imm()
 
         # Deduplicated unboxing (1 unbox when all branches share input_kind)
         var has_kind_val = Array[Bool, 3](fill=False)
@@ -4104,8 +4127,6 @@ struct TaskGroup(Movable, Writable):
                 eval0 = _eval_native_ops(
                     ops_base, Int(e0.op_start), Int(e0.op_len), in0
                 )
-            keep(self)
-            keep(msg)
             if eval0.status != 0:
                 return _CallResult(error=_native_status_to_error(eval0.status))
             var boxed0 = _box_from_native(eval0.value)
@@ -4125,9 +4146,7 @@ struct TaskGroup(Movable, Writable):
             var res_arr = Array[_NativeEvalResult, _STACK_PAR_LIMIT](
                 fill=_NativeEvalResult()
             )
-            var res_base = Pointer(to=res_arr[0]).unsafe_origin_cast[
-                MutUntrackedOrigin
-            ]()
+            var res_base = res_arr.unsafe_ptr()
             with GILReleased(Python()):
                 var tg = TG()
                 for idx in range(last):
@@ -4184,9 +4203,7 @@ struct TaskGroup(Movable, Writable):
 
         # Heap path for count > 16
         var res_list = List[_NativeEvalResult](unsafe_uninit_length=count)
-        var res_base = res_list.unsafe_ptr().unsafe_origin_cast[
-            MutUntrackedOrigin
-        ]()
+        var res_base = res_list.unsafe_ptr()
         with GILReleased(Python()):
             var tg = TG()
             for idx in range(last):
@@ -4259,9 +4276,7 @@ struct TaskGroup(Movable, Writable):
         )
         var is_arrow_branch = List[Bool](length=count, fill=False)
         var has_spawned = List[Bool](length=count, fill=False)
-        var ops_base = self._plan_ops.unsafe_ptr().as_imm().unsafe_origin_cast[
-            ImmUntrackedOrigin
-        ]()
+        var ops_base = self._plan_ops.unsafe_ptr().as_imm()
 
         for idx in range(count):
             var entry = self._plan_entries[idx]
@@ -4291,7 +4306,7 @@ struct TaskGroup(Movable, Writable):
                 has_spawned[idx] = True
 
         var tg = TG()
-        var msg_ptr = Pointer(to=msg).unsafe_origin_cast[ImmUntrackedOrigin]()
+        var msg_ptr = Pointer(to=msg)
 
         for idx in range(count):
             if not has_spawned[idx]:
@@ -4299,14 +4314,8 @@ struct TaskGroup(Movable, Writable):
             var entry = self._plan_entries[idx]
             if entry.kind == _ENTRY_NATIVE_CHAIN:
                 if is_arrow_branch[idx]:
-                    var in_arr_ptr = (
-                        Pointer(to=arrow_inputs[idx])
-                        .as_imm()
-                        .unsafe_origin_cast[ImmUntrackedOrigin]()
-                    )
-                    var out_arr_ptr = Pointer(
-                        to=arrow_results[idx]
-                    ).unsafe_origin_cast[MutUntrackedOrigin]()
+                    var in_arr_ptr = Pointer(to=arrow_inputs[idx]).as_imm()
+                    var out_arr_ptr = Pointer(to=arrow_results[idx])
                     tg.create_task(
                         _run_arrow_ops_task(
                             ops_base,
@@ -4317,9 +4326,7 @@ struct TaskGroup(Movable, Writable):
                         )
                     )
                 else:
-                    var o_ptr = Pointer(
-                        to=native_results[idx]
-                    ).unsafe_origin_cast[MutUntrackedOrigin]()
+                    var o_ptr = Pointer(to=native_results[idx])
                     tg.create_task(
                         _run_native_ops_task(
                             ops_base,
@@ -4330,28 +4337,16 @@ struct TaskGroup(Movable, Writable):
                         )
                     )
             elif entry.kind == _ENTRY_NESTED_GROUP:
-                var t_ptr = Pointer(
-                    to=self.objects[Int(entry.obj_idx)]
-                ).unsafe_origin_cast[ImmUntrackedOrigin]()
-                var out_ptr = Pointer(to=values[idx]).unsafe_origin_cast[
-                    MutUntrackedOrigin
-                ]()
-                var err_ptr = Pointer(to=errors[idx]).unsafe_origin_cast[
-                    MutUntrackedOrigin
-                ]()
+                var t_ptr = Pointer(to=self.objects[Int(entry.obj_idx)])
+                var out_ptr = Pointer(to=values[idx])
+                var err_ptr = Pointer(to=errors[idx])
                 tg.create_task(
                     _run_nested_group_task(t_ptr, msg_ptr, out_ptr, err_ptr)
                 )
             else:
-                var t_ptr = Pointer(
-                    to=self.objects[Int(entry.obj_idx)]
-                ).unsafe_origin_cast[ImmUntrackedOrigin]()
-                var out_ptr = Pointer(to=values[idx]).unsafe_origin_cast[
-                    MutUntrackedOrigin
-                ]()
-                var err_ptr = Pointer(to=errors[idx]).unsafe_origin_cast[
-                    MutUntrackedOrigin
-                ]()
+                var t_ptr = Pointer(to=self.objects[Int(entry.obj_idx)])
+                var out_ptr = Pointer(to=values[idx])
+                var err_ptr = Pointer(to=errors[idx])
                 tg.create_task(
                     _run_py_callable_task(t_ptr, msg_ptr, out_ptr, err_ptr)
                 )
@@ -4421,9 +4416,7 @@ struct TaskGroup(Movable, Writable):
         self, entry: _PlanEntry, msg: PythonObject
     ) -> _CallResult:
         """Evaluate a single `_ENTRY_NATIVE_CHAIN` (scalar or Arrow) in serial/undefined mode."""
-        var ops_base = self._plan_ops.unsafe_ptr().as_imm().unsafe_origin_cast[
-            ImmUntrackedOrigin
-        ]()
+        var ops_base = self._plan_ops.unsafe_ptr().as_imm()
         var valid_st = _validate_native_chain_kinds(
             ops_base, Int(entry.op_start), Int(entry.op_len)
         )
@@ -4443,8 +4436,6 @@ struct TaskGroup(Movable, Writable):
                     Int(entry.op_len),
                     in_buf,
                 )
-            keep(self)
-            keep(in_buf)
             if arr_res.status != 0:
                 return _CallResult(
                     error=_native_status_to_error(arr_res.status)
@@ -4470,7 +4461,6 @@ struct TaskGroup(Movable, Writable):
                     Int(entry.op_len),
                     unboxed[0],
                 )
-        keep(self)
         if eval_res.status != 0:
             return _CallResult(error=_native_status_to_error(eval_res.status))
         return _box_from_native(eval_res.value)
