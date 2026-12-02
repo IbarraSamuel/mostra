@@ -1,6 +1,6 @@
 """In-place mutable stateful task pipelines using unified `|` and `&` operators.
 
-Consolidates legacy `strata.void.mutable` into a single variadic representation
+Consolidates legacy `mostra.void.mutable` into a single variadic representation
 where chained `&` fan-outs flatten into one `TaskGroup` instead of spawning
 nested `TaskGroup` trees.
 """

@@ -1,6 +1,6 @@
 # Mojo Pipelines Guide
 
-Strata v2 offers five orthogonal Mojo pipeline engines built around a single unified operator algebra:
+Mostra v2 offers five orthogonal Mojo pipeline engines built around a single unified operator algebra:
 
 - **`|`** — Sequential composition (pipes output of the left stage into the input of the right stage).
 - **`&`** — Parallel fan-out (dispatches branches concurrently in **one flat `TaskGroup`** with full associative flattening).
@@ -8,22 +8,22 @@ Strata v2 offers five orthogonal Mojo pipeline engines built around a single uni
 
 | Module | Best For | Zero-Sized? | Raises? | Async? | Pluggable `Executor`? |
 | :--- | :--- | :---: | :---: | :---: | :---: |
-| `strata.pipeline` | Runtime borrowed & value-owning graphs, dynamic stages, combinators | No | No | Sync | Yes |
-| `strata.pipeline.compt` | Zero-overhead static DAGs, `comptime_run`, static metrics & Mermaid/DOT | Yes | No | Sync | Yes |
-| `strata.pipeline.async_fn` | Composing `__async def` coroutines with sync reducers | Yes | No | `__async` | No |
-| `strata.pipeline.fallible` | Stages that `raises` with short-circuiting & resilience wrappers | No | Yes | Sync | No |
-| `strata.stateful` / `strata.stateful.async_stage` | In-place `mut self` side-effecting pipelines | No | No | Both | No |
+| `mostra.pipeline` | Runtime borrowed & value-owning graphs, dynamic stages, combinators | No | No | Sync | Yes |
+| `mostra.pipeline.compt` | Zero-overhead static DAGs, `comptime_run`, static metrics & Mermaid/DOT | Yes | No | Sync | Yes |
+| `mostra.pipeline.async_fn` | Composing `__async def` coroutines with sync reducers | Yes | No | `__async` | No |
+| `mostra.pipeline.fallible` | Stages that `raises` with short-circuiting & resilience wrappers | No | Yes | Sync | No |
+| `mostra.stateful` / `mostra.stateful.async_stage` | In-place `mut self` side-effecting pipelines | No | No | Both | No |
 
 ---
 
-## 1. Runtime Value-Passing & Unit Pipelines (`strata.pipeline`)
+## 1. Runtime Value-Passing & Unit Pipelines (`mostra.pipeline`)
 
 ### Borrowed Composition (`Fn`, `UnitFn`, `Stage`, `ComposableStage`)
 
 Borrowed graphs store immutable `Pointer`s to stages with zero heap allocation. Because composition borrows stages immutably, every stage and sub-pipeline can be reused across multiple parent graphs.
 
 ```mojo
-from strata import pipeline
+from mostra import pipeline
 
 def parse_int(s: String) -> Int:
     try:
@@ -55,7 +55,7 @@ def main():
 Use `UnitFn` to wrap `def() -> None` functions as `NoneType -> NoneType` stages that compose with the same `|` and `&` operators:
 
 ```mojo
-from strata.pipeline import UnitFn
+from mostra.pipeline import UnitFn
 
 def step_a(): print("A")
 def step_b(): print("B")
@@ -75,7 +75,7 @@ def main():
 All `&` compositions flatten symmetrically into a single flat `Tuple` executed inside a single `TaskGroup`:
 
 ```mojo
-from strata.pipeline import Fn, group
+from mostra.pipeline import Fn, group
 
 def f1(x: Int) -> Int: return x + 1
 def f2(x: Int) -> Int: return x + 2
@@ -108,7 +108,7 @@ def main():
 Borrowed graphs tie their lifetime to local stage variables. When you want to build and **return** a pipeline from a factory function, wrap stages with `owned(...)` (and `owned_group(...)` for nested tuples) to transfer ownership by value:
 
 ```mojo
-from strata.pipeline import (
+from mostra.pipeline import (
     Fn,
     OwnedParallel,
     OwnedSequence,
@@ -138,7 +138,7 @@ def main():
 Any struct conforming to `ComposableStage` (declaring `comptime I`, `comptime O`, and `def __call__(self, arg: Self.I) -> Self.O`) plugs straight into `|`, `&`, `owned(...)`, combinators, and `run_with(...)`:
 
 ```mojo
-from strata.pipeline import ComposableStage, Fn
+from mostra.pipeline import ComposableStage, Fn
 
 @fieldwise_init
 struct Scale(ComposableStage, Copyable, Movable):
@@ -160,16 +160,16 @@ def main():
 
 ---
 
-## 2. Zero-Sized Compile-Time Pipelines (`strata.pipeline.compt`)
+## 2. Zero-Sized Compile-Time Pipelines (`mostra.pipeline.compt`)
 
-`strata.pipeline.compt` encodes the entire pipeline DAG directly into the Mojo type system. Stages are zero-sized types (`F[fn]`, `Unit[fn]`, `Id[T]`, `Spread2[fn]`–`Spread4[fn]`, `group(...)`), enabling:
+`mostra.pipeline.compt` encodes the entire pipeline DAG directly into the Mojo type system. Stages are zero-sized types (`F[fn]`, `Unit[fn]`, `Id[T]`, `Spread2[fn]`–`Spread4[fn]`, `group(...)`), enabling:
 
 - Zero runtime memory overhead for the graph structure.
 - Compile-time evaluation via `comptime_run[value]` — **even on graphs containing parallel diamonds** (internally falls back to `run_sequential` at comptime, then runs concurrently via `TaskGroup` at runtime).
 - Compile-time topology metrics (`STAGE_COUNT`, `MAX_PARALLEL_WIDTH`, `CRITICAL_DEPTH`) and Mermaid/Graphviz DOT rendering (see [Executors & Introspection](executors-and-introspection.md)).
 
 ```mojo
-from strata.pipeline.compt import F, Id, Spread2, Unit, group
+from mostra.pipeline.compt import F, Id, Spread2, Unit, group
 
 def add_one(x: Int) -> Int: return x + 1
 def mul_two(x: Int) -> Int: return x * 2
@@ -196,14 +196,14 @@ def main():
 
 ---
 
-## 3. Asynchronous Function Pipelines (`strata.pipeline.async_fn`)
+## 3. Asynchronous Function Pipelines (`mostra.pipeline.async_fn`)
 
-`strata.pipeline.async_fn` composes Mojo `__async def` coroutines (`AF[async_fn]`) alongside synchronous reducers (`Sync[sync_fn]`) using `|`, `&`, and `group(...)`.
+`mostra.pipeline.async_fn` composes Mojo `__async def` coroutines (`AF[async_fn]`) alongside synchronous reducers (`Sync[sync_fn]`) using `|`, `&`, and `group(...)`.
 
 - **`AsyncParallel` + `Sync` composition**: Fan-out diamonds like `(AF[a] & AF[b]) | Sync[merge]` compose directly, and `Sync` accepts any input type (including tuples, `String`, and custom structs).
 
 ```mojo
-from strata.pipeline.async_fn import AF, Sync, group, par_fn, par_fns
+from mostra.pipeline.async_fn import AF, Sync, group, par_fn, par_fns
 
 __async def fetch_score(id: Int) -> Int:
     return id * 10
@@ -225,9 +225,9 @@ def main():
 
 ---
 
-## 4. Fallible / Raising Pipelines (`strata.pipeline.fallible`)
+## 4. Fallible / Raising Pipelines (`mostra.pipeline.fallible`)
 
-`strata.pipeline.fallible` enables Mojo stages whose `__call__` can `raises` to compose cleanly without swallowing exceptions:
+`mostra.pipeline.fallible` enables Mojo stages whose `__call__` can `raises` to compose cleanly without swallowing exceptions:
 
 - **`|`** (`RaisingSequence`): Short-circuits immediately on the first error; downstream stages are never invoked.
 - **`&`** (`RaisingParallel`): Runs all branches concurrently in one flat `TaskGroup`, captures per-branch errors safely across async tasks, and re-raises after `tg.wait()` (joining messages when multiple branches fail).
@@ -235,7 +235,7 @@ def main():
 - Connects directly to resilience wrappers (`retry`, `fallback`, `timeout`, `recover`) in [Combinators & Resilience](combinators-and-resilience.md).
 
 ```mojo
-from strata.pipeline.fallible import RaisingFn, raising_group
+from mostra.pipeline.fallible import RaisingFn, raising_group
 
 def parse_int(s: String) raises -> Int:
     return Int(s)
@@ -260,14 +260,14 @@ def main() raises:
 
 ---
 
-## 5. Stateful In-Place Mutable Pipelines (`strata.stateful` & `strata.stateful.async_stage`)
+## 5. Stateful In-Place Mutable Pipelines (`mostra.stateful` & `mostra.stateful.async_stage`)
 
 When stages mutate internal state in place (`def __call__(mut self)` or `__async def __call__(mut self)`), conform your structs to `MutStage` or `AsyncMutStage`. Both use unified `|` (series) and `&` (flat parallel in a single `TaskGroup`) and support both borrowed and owned stage values.
 
-### Synchronous Mutable Stages (`strata.stateful`)
+### Synchronous Mutable Stages (`mostra.stateful`)
 
 ```mojo
-from strata.stateful import MutStage
+from mostra.stateful import MutStage
 
 struct Incrementer(MutStage, Movable):
     var count: Int
@@ -288,10 +288,10 @@ def main():
     print(a.count, b.count, c.count)  # 1 11 21
 ```
 
-### Asynchronous Mutable Stages (`strata.stateful.async_stage`)
+### Asynchronous Mutable Stages (`mostra.stateful.async_stage`)
 
 ```mojo
-from strata.stateful.async_stage import AsyncMutStage
+from mostra.stateful.async_stage import AsyncMutStage
 
 struct AsyncWorker(AsyncMutStage, Movable):
     var done: Bool
@@ -315,7 +315,7 @@ def main():
 
 ## 6. GPU Pipelines (`max.gpu` & Device-Resident `DeviceBuffer` Stages)
 
-Because `max.gpu.host.DeviceBuffer[dtype]` conforms to `Movable & Deinitable` and `DeviceContext` operations are `raises`, GPU stages integrate directly with `strata.pipeline.fallible` (`ComposableFallibleStage`):
+Because `max.gpu.host.DeviceBuffer[dtype]` conforms to `Movable & Deinitable` and `DeviceContext` operations are `raises`, GPU stages integrate directly with `mostra.pipeline.fallible` (`ComposableFallibleStage`):
 
 - **Device-resident sequential chains (`|`)**: Upload host data to a `DeviceBuffer` in the first stage, pass `DeviceBuffer`s directly between intermediate GPU kernel stages on the same `DeviceContext[]` without host round-trips, and map back to host (`map_to_host()`) once at the end.
 - **Parallel GPU fan-outs (`&`)**: When running parallel GPU branches across `TaskGroup` threads, give each concurrent branch its own `DeviceContext()` stream (since a single `DeviceContext` represents a single execution stream).
@@ -328,7 +328,7 @@ See Section 8 of [README.md](../README.md#8-gpu-pipelines-maxgpu--device-residen
 
 - **Associative flattening vs `group(...)`**: Chained `&` fan-outs (`((a & b) & c) & d`, `a & (b & (c & d))`, `(a & b) & (c & d)`) always produce the same flat `Tuple`. Wrap with `group(...)` (`owned_group(...)`, `raising_group(...)`) whenever nested tuples are wanted.
 - **Reusability & ownership**: Borrowed pipelines hold immutable references so stages and sub-pipelines can be reused across multiple graphs; `owned(...)` moves stages by value so pipelines can be returned from helper functions.
-- **Compile-time parity (`strata.pipeline.compt`)**: `comptime_run[value]` evaluates parallel diamonds, `group(...)`, `Id[T]`, and `Spread2`–`Spread4` at compile time with results identical to runtime `.run(value)`.
+- **Compile-time parity (`mostra.pipeline.compt`)**: `comptime_run[value]` evaluates parallel diamonds, `group(...)`, `Id[T]`, and `Spread2`–`Spread4` at compile time with results identical to runtime `.run(value)`.
 - **Heap-owning `Movable` outputs**: All pipeline engines safely handle non-trivial `Movable` types such as `String` and `List`.
 - **Fallible error semantics**: Sequential `|` stops on the first raised error without running downstream stages; parallel `&` runs all branches, propagating the exact error when one branch fails or a combined `Error("Parallel stage failures (N): ...")` when multiple branches fail.
 

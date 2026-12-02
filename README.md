@@ -1,6 +1,6 @@
-# Strata
+# Mostra
 
-**Strata** is a composable pipeline and parallel task-graph library for **Mojo** and **Python**. Build sequential workflows and concurrent fan-out graphs with two operators:
+**Mostra** is a composable pipeline and parallel task-graph library for **Mojo** and **Python**. Build sequential workflows and concurrent fan-out graphs with two operators:
 
 - **`a | b` (Pipe / Sequence)**: Runs `a`, then passes its output as the input to `b`.
 - **`a & b` (Parallel Fan-Out)**: Runs `a` and `b` concurrently on the same input and returns their outputs as a flat tuple `(out_a, out_b)`. Chaining more branches (`a & b & c` or `(a & b) & (c & d)`) keeps the result flat: `(out_a, out_b, out_c, out_d)`.
@@ -11,16 +11,16 @@
 ## Table of Contents
 
 - [Installation](#installation)
-- [Using Strata in Mojo](#using-strata-in-mojo)
+- [Using Mostra in Mojo](#using-mostra-in-mojo)
   - [1. Sequential & Parallel Function Pipelines](#1-sequential--parallel-function-pipelines)
   - [2. Custom Stage Structs & Returning Pipelines from Functions](#2-custom-stage-structs--returning-pipelines-from-functions)
-  - [3. Compile-Time Pipelines (`strata.pipeline.compt`)](#3-compile-time-pipelines-stratapipelinecompt)
+  - [3. Compile-Time Pipelines (`mostra.pipeline.compt`)](#3-compile-time-pipelines-mostrapipelinecompt)
   - [4. Dataflow Combinators](#4-dataflow-combinators)
   - [5. Error Handling & Resilience](#5-error-handling--resilience)
   - [6. Async & Stateful Mutable Pipelines](#6-async--stateful-mutable-pipelines)
   - [7. Executors, Tracing & Visualization](#7-executors-tracing--visualization)
   - [8. GPU Pipelines (`max.gpu` & Device-Resident Stages)](#8-gpu-pipelines-maxgpu--device-resident-stages)
-- [Using Strata in Python](#using-strata-in-python)
+- [Using Mostra in Python](#using-mostra-in-python)
   - [1. Defining Tasks & Composing Pipelines](#1-defining-tasks--composing-pipelines)
   - [2. Handling Errors in Pipelines](#2-handling-errors-in-pipelines)
   - [3. Dataflow & Resilience Combinators](#3-dataflow--resilience-combinators)
@@ -36,22 +36,22 @@
 
 ## Installation
 
-Strata requires only **`mojo-compiler`** (compiler + standard library + async runtime) by default. You can optionally add **`mojo`** (formatting, LSP, debugger) or **`max`** (GPU kernel execution via `max.gpu`) in both Mojo and Python.
+Mostra requires only **`mojo-compiler`** (compiler + standard library + async runtime) by default. You can optionally add **`mojo`** (formatting, LSP, debugger) or **`max`** (GPU kernel execution via `max.gpu`) in both Mojo and Python.
 
 | Dependency Tier | What It Includes | Mojo (Pixi Environment) | Python (`pip` / `uv` Extra) |
 | :--- | :--- | :--- | :--- |
-| **`mojo-compiler`** *(default)* | Mojo compiler, `std` standard library, and multithreaded CPU/async runtime | `pixi install` (`default`) | `pip install strata` / `uv sync` |
-| **`mojo`** *(optional)* | Includes `mojo-compiler` plus `mojo format` (`mblack`), `mojo-lldb`, and `mojo-lsp-server` | `pixi install -e mojo` | `pip install "strata[mojo]"` / `uv sync --extra mojo` |
-| **`max`** *(optional)* | Includes `mojo-compiler` plus MAX GPU runtime (`max.gpu`, `DeviceContext`, `TileTensor`) | `pixi install -e max` | `pip install "strata[max]"` / `uv sync --extra max` |
-| **`mojo` + `max`** *(optional)* | Full Mojo tooling + MAX GPU acceleration | `pixi install -e all` | `pip install "strata[mojo,max]"` / `uv sync --extra mojo --extra max` |
+| **`mojo-compiler`** *(default)* | Mojo compiler, `std` standard library, and multithreaded CPU/async runtime | `pixi install` (`default`) | `pip install mostra` / `uv sync` |
+| **`mojo`** *(optional)* | Includes `mojo-compiler` plus `mojo format` (`mblack`), `mojo-lldb`, and `mojo-lsp-server` | `pixi install -e mojo` | `pip install "mostra[mojo]"` / `uv sync --extra mojo` |
+| **`max`** *(optional)* | Includes `mojo-compiler` plus MAX GPU runtime (`max.gpu`, `DeviceContext`, `TileTensor`) | `pixi install -e max` | `pip install "mostra[max]"` / `uv sync --extra max` |
+| **`mojo` + `max`** *(optional)* | Full Mojo tooling + MAX GPU acceleration | `pixi install -e all` | `pip install "mostra[mojo,max]"` / `uv sync --extra mojo --extra max` |
 
 ### Mojo
 
 Clone the repository and install your preferred Pixi environment:
 
 ```bash
-git clone https://github.com/IbarraSamuel/strata.git
-cd strata
+git clone https://github.com/IbarraSamuel/mostra.git
+cd mostra
 
 # Minimal (mojo-compiler only):
 pixi install
@@ -63,12 +63,12 @@ pixi install -e mojo
 pixi install -e max
 ```
 
-To add Strata as a dependency in another Pixi project:
+To add Mostra as a dependency in another Pixi project:
 
 ```bash
 pixi workspace preview add pixi-build
 pixi workspace channel add https://prefix.dev/max-nightly https://prefix.dev/conda-forge
-pixi add strata --git https://github.com/IbarraSamuel/strata.git
+pixi add mostra --git https://github.com/IbarraSamuel/mostra.git
 pixi install
 ```
 
@@ -78,32 +78,32 @@ Install directly from the repository root with `pip` or `uv` (this automatically
 
 ```bash
 # Minimal (only mojo-compiler):
-python -m pip install "git+https://github.com/IbarraSamuel/strata.git"
+python -m pip install "git+https://github.com/IbarraSamuel/mostra.git"
 
 # With full Mojo tooling (mojo):
-python -m pip install "strata[mojo] @ git+https://github.com/IbarraSamuel/strata.git"
+python -m pip install "mostra[mojo] @ git+https://github.com/IbarraSamuel/mostra.git"
 
 # With MAX GPU acceleration (max):
-python -m pip install "strata[max] @ git+https://github.com/IbarraSamuel/strata.git"
+python -m pip install "mostra[max] @ git+https://github.com/IbarraSamuel/mostra.git"
 
 # Or in a uv project:
-uv add "strata @ git+https://github.com/IbarraSamuel/strata.git"
+uv add "mostra @ git+https://github.com/IbarraSamuel/mostra.git"
 # With optional extras:
-uv add "strata[max] @ git+https://github.com/IbarraSamuel/strata.git"
+uv add "mostra[max] @ git+https://github.com/IbarraSamuel/mostra.git"
 ```
 
 ---
 
-## Using Strata in Mojo
+## Using Mostra in Mojo
 
 ### 1. Sequential & Parallel Function Pipelines
 
 Wrap plain functions with `pipeline.Fn` (or `UnitFn` for `def() -> None` functions), chain steps with `|`, fan out in parallel with `&`, and unpack tuple outputs cleanly with `spread`:
 
 ```mojo
-from strata import pipeline
-from strata.pipeline import Fn, UnitFn, group
-from strata.pipeline.combinators import spread
+from mostra import pipeline
+from mostra.pipeline import Fn, UnitFn, group
+from mostra.pipeline.combinators import spread
 
 def parse_int(s: String) -> Int:
     try:
@@ -144,7 +144,7 @@ def main():
 For zero-argument/void workflows, wrap functions with `UnitFn`:
 
 ```mojo
-from strata.pipeline import UnitFn
+from mostra.pipeline import UnitFn
 
 def step_a(): print("prepare")
 def step_b(): print("branch 1")
@@ -163,7 +163,7 @@ def main():
 Implement `ComposableStage` on any struct to create parameterized stages. By default, `|` and `&` borrow local stage variables; wrap stages with `owned(...)` (and `owned_group(...)`) when you want to return a self-contained pipeline from a function:
 
 ```mojo
-from strata.pipeline import (
+from mostra.pipeline import (
     ComposableStage,
     Fn,
     OwnedParallel,
@@ -197,12 +197,12 @@ def main():
     print(scorer(4))  # ((4 + 1) * 3) + ((4 + 1) + 1) = 21
 ```
 
-### 3. Compile-Time Pipelines (`strata.pipeline.compt`)
+### 3. Compile-Time Pipelines (`mostra.pipeline.compt`)
 
-When every stage is a compile-time known function, `strata.pipeline.compt` builds zero-sized pipelines that can run **either** at compile time (`comptime_run`) or concurrently at runtime (`.run(x)`):
+When every stage is a compile-time known function, `mostra.pipeline.compt` builds zero-sized pipelines that can run **either** at compile time (`comptime_run`) or concurrently at runtime (`.run(x)`):
 
 ```mojo
-from strata.pipeline.compt import F, Id, Spread2
+from mostra.pipeline.compt import F, Id, Spread2
 
 def add_one(x: Int) -> Int: return x + 1
 def mul_two(x: Int) -> Int: return x * 2
@@ -224,11 +224,11 @@ def main():
 
 ### 4. Dataflow Combinators
 
-`strata.pipeline.combinators` provides reusable building blocks that compose directly with `|` and `&`:
+`mostra.pipeline.combinators` provides reusable building blocks that compose directly with `|` and `&`:
 
 ```mojo
-from strata.pipeline import Fn
-from strata.pipeline.combinators import (
+from mostra.pipeline import Fn
+from mostra.pipeline.combinators import (
     OutputSink,
     branch,
     identity,
@@ -281,12 +281,12 @@ def main():
 
 ### 5. Error Handling & Resilience
 
-Use `strata.pipeline.fallible` for stages that `raises`, and wrap them with `retry`, `fallback`, `timeout`, or `recover` (`strata.pipeline.resilience`):
+Use `mostra.pipeline.fallible` for stages that `raises`, and wrap them with `retry`, `fallback`, `timeout`, or `recover` (`mostra.pipeline.resilience`):
 
 ```mojo
-from strata.pipeline import Fn
-from strata.pipeline.fallible import RaisingFn
-from strata.pipeline.resilience import fallback, recover, retry, timeout
+from mostra.pipeline import Fn
+from mostra.pipeline.fallible import RaisingFn
+from mostra.pipeline.resilience import fallback, recover, retry, timeout
 
 def parse_positive(s: String) raises -> Int:
     var v = Int(s)
@@ -323,11 +323,11 @@ def main() raises:
 
 ### 6. Async & Stateful Mutable Pipelines
 
-Compose `__async def` functions with `strata.pipeline.async_fn`, or mutate stage fields in place (`mut self`) with `strata.stateful` (and `strata.stateful.async_stage`):
+Compose `__async def` functions with `mostra.pipeline.async_fn`, or mutate stage fields in place (`mut self`) with `mostra.stateful` (and `mostra.stateful.async_stage`):
 
 ```mojo
-from strata.pipeline.async_fn import AF, Sync
-from strata.stateful import MutStage
+from mostra.pipeline.async_fn import AF, Sync
+from mostra.stateful import MutStage
 
 __async def fetch_a(x: Int) -> Int: return x * 10
 __async def fetch_b(x: Int) -> Int: return x + 2
@@ -356,8 +356,8 @@ def main():
 Control concurrency and record per-stage latency without changing your pipeline using `run_with`, and export static Mermaid or Graphviz DOT diagrams from `compt` pipelines:
 
 ```mojo
-from strata.executors import BoundedExecutor, SequentialExecutor, TracingExecutor
-from strata.pipeline.compt import F, Spread2
+from mostra.executors import BoundedExecutor, SequentialExecutor, TracingExecutor
+from mostra.pipeline.compt import F, Spread2
 
 def step_a(x: Int) -> Int: return x + 1
 def left(x: Int) -> Int: return x * 2
@@ -384,14 +384,14 @@ def main():
 
 ### 8. GPU Pipelines (`max.gpu` & Device-Resident Stages)
 
-Mojo pipelines work directly with `max.gpu` (`DeviceContext`, `DeviceBuffer`, `TileTensor`). Because `DeviceBuffer[dtype]` conforms to `Movable & Deinitable`, stages in `strata.pipeline.fallible` (`ComposableFallibleStage`) can pass GPU buffers directly from kernel to kernel without copying back to host memory between stages:
+Mojo pipelines work directly with `max.gpu` (`DeviceContext`, `DeviceBuffer`, `TileTensor`). Because `DeviceBuffer[dtype]` conforms to `Movable & Deinitable`, stages in `mostra.pipeline.fallible` (`ComposableFallibleStage`) can pass GPU buffers directly from kernel to kernel without copying back to host memory between stages:
 
 ```mojo
 from std.sys import has_accelerator
 from layout import ImmTileTensor, MutTileTensor, TileTensor, row_major
 from max.gpu import global_idx
 from max.gpu.host import DeviceBuffer, DeviceContext
-from strata.pipeline.fallible import ComposableFallibleStage
+from mostra.pipeline.fallible import ComposableFallibleStage
 
 comptime N = 8
 comptime layout = row_major[N]()
@@ -481,7 +481,7 @@ def main() raises:
 
 ---
 
-## Using Strata in Python
+## Using Mostra in Python
 
 ### 1. Defining Tasks & Composing Pipelines
 
@@ -489,7 +489,7 @@ Decorate functions with `@task` (or `@spread` to unpack tuple inputs), or subcla
 
 ```python
 from dataclasses import dataclass
-from strata import Combinable, group, spread, task
+from mostra import Combinable, group, spread, task
 
 @task
 def parse_int(raw: str) -> int:
@@ -533,7 +533,7 @@ assert nested(5) == ((10, 15), (10, 15))
 - **Parallel (`&`)**: Re-raises the exact exception if a single branch fails, or raises a standard Python `ExceptionGroup` (catchable with `except*`) if multiple branches fail simultaneously:
 
 ```python
-from strata import task
+from mostra import task
 
 @task
 def fail_value(_x: int) -> int:
@@ -554,7 +554,7 @@ except* KeyError as eg:
 ### 3. Dataflow & Resilience Combinators
 
 ```python
-from strata import (
+from mostra import (
     branch,
     fallback,
     identity,
@@ -603,7 +603,7 @@ Decorate `async def` coroutines with `@async_task` and mix them freely with regu
 
 ```python
 import asyncio
-from strata import async_task, spread, task
+from mostra import async_task, spread, task
 
 @async_task
 async def fetch_user(user_id: int) -> str:
@@ -654,12 +654,12 @@ print(asyncio.run(consume()))
 
 ### 6. GIL-Free Native & GPU Stages (Scalars & Arrow Data)
 
-On standard GIL-enabled Python, CPU-bound Python functions contend on the GIL across threads. Strata includes built-in **GIL-free Mojo stages** for both **scalars** and **Arrow-compatible columnar data** (with GPU acceleration):
+On standard GIL-enabled Python, CPU-bound Python functions contend on the GIL across threads. Mostra includes built-in **GIL-free Mojo stages** for both **scalars** and **Arrow-compatible columnar data** (with GPU acceleration):
 
 #### Scalar GIL-Free Stages
 
 ```python
-from strata import (
+from mostra import (
     native_cpu_work,
     native_float_linear,
     native_int_linear,
@@ -689,10 +689,10 @@ print(hybrid(5))
 
 #### Arrow Columnar Data & GPU Execution (`ArrowArray`, `gpu_arrow_*`)
 
-Pass Arrow-like columnar data (`strata.ArrowArray`, `pyarrow.Array`, `polars.Series`, or any object implementing `__arrow_c_array__()`, as well as 1D numeric sequences) into GPU-accelerated or GIL-free CPU Mojo stages. Consecutive GPU stages chained with `|` fuse on device memory (uploading once and downloading once), and return a `strata.ArrowArray` implementing `__arrow_c_array__()`:
+Pass Arrow-like columnar data (`mostra.ArrowArray`, `pyarrow.Array`, `polars.Series`, or any object implementing `__arrow_c_array__()`, as well as 1D numeric sequences) into GPU-accelerated or GIL-free CPU Mojo stages. Consecutive GPU stages chained with `|` fuse on device memory (uploading once and downloading once), and return a `mostra.ArrowArray` implementing `__arrow_c_array__()`:
 
 ```python
-from strata import (
+from mostra import (
     ArrowArray,
     gpu_arrow_float_linear,
     gpu_arrow_float_poly,
@@ -727,14 +727,14 @@ schema_capsule, array_capsule = result.__arrow_c_array__()
 # Or directly: pa_array = result.to_pyarrow()
 ```
 
-Need a custom GIL-free Mojo CPU or GPU kernel for scalars or Arrow columns? Export a `"strata.native_stage.v1"` `PyCapsule` using `export_arrow_float_stage_capsule` / `export_arrow_int_stage_capsule` (or `export_float_stage_capsule` / `export_int_stage_capsule` / `export_value_stage_capsule`) and wrap it with `native_stage(...)` — see the [Python Hybrid, Async & Streaming Guide](docs/python-hybrid-async-streaming.md).
+Need a custom GIL-free Mojo CPU or GPU kernel for scalars or Arrow columns? Export a `"mostra.native_stage.v1"` `PyCapsule` using `export_arrow_float_stage_capsule` / `export_arrow_int_stage_capsule` (or `export_float_stage_capsule` / `export_int_stage_capsule` / `export_value_stage_capsule`) and wrap it with `native_stage(...)` — see the [Python Hybrid, Async & Streaming Guide](docs/python-hybrid-async-streaming.md).
 
 ### 7. Introspection, Visualization & Tracing
 
 Inspect pipeline metrics, export Mermaid or Graphviz DOT diagrams, or capture per-stage execution timings:
 
 ```python
-from strata import SequentialExecutor, TracingExecutor
+from mostra import SequentialExecutor, TracingExecutor
 
 print(pipeline.stats())
 # GraphStats(stage_count=4, max_parallel_width=2, critical_depth=3)
@@ -759,7 +759,7 @@ print(tracer.format_report())
 - **[Dataflow & Resilience Combinators Guide](docs/combinators-and-resilience.md)** — Reference and examples for `identity`, `select`, `spread`, `zip_*`, `map_*`, `stream_map`, `branch`, `retry`, `fallback`, `timeout`, and `recover`.
 - **[Executors & Introspection Guide](docs/executors-and-introspection.md)** — Custom Mojo `Executor`s, `BoundedExecutor`, `TracingExecutor`, static/runtime `GraphStats`, and Mermaid/DOT export.
 - **[Python Hybrid, Async & Streaming Guide](docs/python-hybrid-async-streaming.md)** — Custom GIL-free Mojo `PyCapsule` extensions (CPU & GPU), `@async_task` / `arun`, free-threaded Python, and sliding-window streaming.
-- **[Design & Architecture (`DESIGN.md`)](DESIGN.md)** — Internal module layout, associative `&` flattening, single-`TaskGroup` memory/exception model, `mojo_strata.so` precomputed plan fusion, C-ABI layout specification, and benchmarks.
+- **[Design & Architecture (`DESIGN.md`)](DESIGN.md)** — Internal module layout, associative `&` flattening, single-`TaskGroup` memory/exception model, `mojo_mostra.so` precomputed plan fusion, C-ABI layout specification, and benchmarks.
 
 ---
 

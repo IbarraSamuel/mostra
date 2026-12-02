@@ -2,8 +2,7 @@ from dataclasses import dataclass
 from time import sleep
 
 import pytest
-
-from strata import (
+from mostra import (
     Combinable,
     GraphStats,
     SequentialExecutor,
@@ -192,7 +191,7 @@ def test_introspection_mermaid_and_dot():
     assert "-->" in mmd
 
     dot = diamond.to_dot()
-    assert dot.startswith("digraph Strata {")
+    assert dot.startswith("digraph Mostra {")
     assert "->" in dot
     assert dot.endswith("}")
 

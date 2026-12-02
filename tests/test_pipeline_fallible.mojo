@@ -1,8 +1,8 @@
-"""Tests for Strata v2 fallible (raising) pipelines (`strata.pipeline.fallible`)."""
+"""Tests for Mostra v2 fallible (raising) pipelines (`mostra.pipeline.fallible`)."""
 
 from std.testing import TestSuite, assert_equal, assert_raises, assert_true
 
-from strata.pipeline.fallible import RaisingFn, raising_group
+from mostra.pipeline.fallible import RaisingFn, raising_group
 
 
 def parse_strict(raw: String) raises -> Int:

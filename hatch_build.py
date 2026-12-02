@@ -1,4 +1,4 @@
-"""Hatchling custom build hook compiling strata's Mojo CPython extension (`mojo_strata.so`)."""
+"""Hatchling custom build hook compiling mostra's Mojo CPython extension (`mojo_mostra.so`)."""
 
 import shutil
 import subprocess  # ruff: ignore[suspicious-subprocess-import]
@@ -100,7 +100,7 @@ class CustomBuildHook(BuildHookInterface[BuilderConfig]):
         )
         use_gpu_entry = _has_max_gpu_support() and gpu_source.is_file()
 
-        output = project_root / "python" / "src" / "strata" / "mojo_strata.so"
+        output = project_root / "python" / "src" / "mostra" / "mojo_mostra.so"
         output.parent.mkdir(parents=True, exist_ok=True)
 
         runtime_rpath = (
@@ -135,4 +135,4 @@ class CustomBuildHook(BuildHookInterface[BuilderConfig]):
 
         force_include = build_data.setdefault("force_include", {})
         if isinstance(force_include, dict):
-            force_include[str(output)] = "strata/mojo_strata.so"
+            force_include[str(output)] = "mostra/mojo_mostra.so"

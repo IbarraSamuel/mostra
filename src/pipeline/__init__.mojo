@@ -839,7 +839,7 @@ struct Fn[In: AnyType, Out: Movable & Deinitable](
 struct UnitFn(ComposableStage, Movable, Copyable):
     """Wrapper turning a zero-argument void function into a `ComposableStage`.
 
-    Replaces legacy `strata.void.immutable.Fn` under the unified `|` / `&` API.
+    Replaces legacy `mostra.void.immutable.Fn` under the unified `|` / `&` API.
     """
 
     comptime I = NoneType

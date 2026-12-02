@@ -1,4 +1,4 @@
-"""Dataflow and resilience combinators for Python Strata pipelines."""
+"""Dataflow and resilience combinators for Python Mostra pipelines."""
 
 from __future__ import annotations
 
@@ -22,7 +22,7 @@ from typing import (
     override,
 )
 
-from strata.graph import (
+from mostra.graph import (
     Combinable,
     GroupMode,
     Task,
@@ -35,7 +35,7 @@ from strata.graph import (
 if TYPE_CHECKING:
     from collections.abc import Callable
 
-    from strata import mojo_strata
+    from mostra import mojo_mostra
 
 _MAX_RETRY_DELAY: float = 86_400.0
 _TIMEOUT_POOL_LOCK = threading.Lock()
@@ -60,7 +60,7 @@ def _get_timeout_pool() -> ThreadPoolExecutor:
                 workers = min(64, max(8, (os.cpu_count() or 1) * 4))
                 pool = ThreadPoolExecutor(
                     max_workers=workers,
-                    thread_name_prefix="strata-timeout",
+                    thread_name_prefix="mostra-timeout",
                 )
                 _timeout_pool = pool
                 atexit.register(_shutdown_timeout_pool)
@@ -266,7 +266,7 @@ class ZipTask[I, O](Combinable, Task[I, O]):
     """Parallel product executing each stage on the matching tuple element."""
 
     stages: tuple[_Stage[Any, Any], ...]
-    _runner: mojo_strata.TaskGroup[Any, Any]
+    _runner: mojo_mostra.TaskGroup[Any, Any]
 
     def __init__(self, *stages: _Stage[Any, Any]) -> None:
         if not stages:

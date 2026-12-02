@@ -1,9 +1,9 @@
-"""Tests for Strata v2 runtime value-passing and owned pipelines."""
+"""Tests for Mostra v2 runtime value-passing and owned pipelines."""
 
 from std.testing import TestSuite, assert_true, assert_equal
 from std.time import monotonic, sleep
 
-from strata import pipeline
+from mostra import pipeline
 
 comptime TIME = 0.001
 

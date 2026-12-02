@@ -9,8 +9,8 @@ from collections.abc import Sized
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from typing import TYPE_CHECKING, Any, cast
 
-from strata.async_support import arun
-from strata.graph import _invoke_stage, _try_native_map_list
+from mostra.async_support import arun
+from mostra.graph import _invoke_stage, _try_native_map_list
 
 if TYPE_CHECKING:
     from collections.abc import (
@@ -154,7 +154,7 @@ def stream_stage[I, O](
     Parameters
     ----------
     stage : Any
-        Strata task, combinator, or composed pipeline.
+        Mostra task, combinator, or composed pipeline.
     items : Iterable[I]
         Input iterable or generator.
     max_in_flight : int, optional
@@ -207,7 +207,7 @@ def map_stage[I, O](
     Parameters
     ----------
     stage : Any
-        Strata task, combinator, or composed pipeline.
+        Mostra task, combinator, or composed pipeline.
     items : Iterable[I]
         Input iterable.
     max_in_flight : int, optional
@@ -385,7 +385,7 @@ def astream_stage[I, O](
     Parameters
     ----------
     stage : Any
-        Strata task, combinator, or composed pipeline.
+        Mostra task, combinator, or composed pipeline.
     items : Iterable[I] | AsyncIterable[I]
         Input synchronous or asynchronous iterable.
     max_in_flight : int, optional

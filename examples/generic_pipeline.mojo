@@ -1,6 +1,6 @@
-"""Minimal end-to-end Strata v2 pipeline example."""
+"""Minimal end-to-end Mostra v2 pipeline example."""
 
-from strata import pipeline
+from mostra import pipeline
 
 
 def parse_int(raw: String) -> Int:

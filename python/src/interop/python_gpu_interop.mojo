@@ -1,4 +1,4 @@
-"""MAX GPU-accelerated Python interoperability extension entrypoint for `mojo_strata`."""
+"""MAX GPU-accelerated Python interoperability extension entrypoint for `mojo_mostra`."""
 
 from std.math import ceildiv
 from std.python import PythonObject
@@ -11,7 +11,7 @@ from src.interop.python_interop import (
     _NATIVE_STATUS_OVERFLOW,
     _NativeOp,
     _OP_ARROW_FLOAT_LINEAR,
-    _init_mojo_strata_module,
+    _init_mojo_mostra_module,
     _register_gpu_backend,
 )
 
@@ -233,7 +233,7 @@ def _run_gpu_arrow_int_linear(
     var n = len(data_ptr[])
     for i in range(n):
         var acc = Int128(scale) * Int128(data_ptr[][i]) + Int128(bias)
-        if acc < Int128(Int64.MIN) or acc > Int128(Int64.MAX):
+        if acc < Int128(Int64.min) or acc > Int128(Int64.max):
             return _NATIVE_STATUS_OVERFLOW
     if n == 0:
         return 0
@@ -320,8 +320,8 @@ def _run_gpu_arrow_float_linear_buf(
 
 
 @export
-def PyInit_mojo_strata() abi("C") -> PythonObject:
-    """Initialize the CPython extension module for `mojo_strata` with MAX GPU acceleration.
+def PyInit_mojo_mostra() abi("C") -> PythonObject:
+    """Initialize the CPython extension module for `mojo_mostra` with MAX GPU acceleration.
 
     Returns:
         The initialized Python module object.
@@ -332,4 +332,4 @@ def PyInit_mojo_strata() abi("C") -> PythonObject:
         _run_gpu_arrow_int_linear,
         _run_gpu_arrow_float_linear_buf,
     )
-    return _init_mojo_strata_module()
+    return _init_mojo_mostra_module()

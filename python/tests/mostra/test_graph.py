@@ -2,8 +2,7 @@ from dataclasses import dataclass
 from time import sleep, time_ns
 
 import pytest
-
-from strata.graph import Combinable, group, task
+from mostra.graph import Combinable, group, task
 
 SLEEP_TIME = 0.1
 

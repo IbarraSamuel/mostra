@@ -1,6 +1,6 @@
 # Python Guide: Hybrid GIL-Free Mojo Stages, `async def`, and Streaming
 
-Strata's Python package (`strata`) lets you compose synchronous functions, `async def` coroutines, and GIL-free native Mojo stages using `|`, `&`, and `group(...)`, with static typing (PEP 695/646), immutable graphs, PEP 654 exception groups, and bounded-backpressure streaming.
+Mostra's Python package (`mostra`) lets you compose synchronous functions, `async def` coroutines, and GIL-free native Mojo stages using `|`, `&`, and `group(...)`, with static typing (PEP 695/646), immutable graphs, PEP 654 exception groups, and bounded-backpressure streaming.
 
 ---
 
@@ -9,7 +9,7 @@ Strata's Python package (`strata`) lets you compose synchronous functions, `asyn
 ### Unified Operators (`|`, `&`, `group`)
 
 ```python
-from strata import group, spread, task
+from mostra import group, spread, task
 
 @task
 def parse_int(raw: str) -> int:
@@ -59,7 +59,7 @@ assert branch_b("5") == (10, 15)
 - **Sequential (`|`)**: Short-circuits on the first failure and re-raises the original exception type, message, and traceback.
 - **Parallel (`&`)**:
   - If **one** branch fails, that exact exception is re-raised directly.
-  - If **multiple** branches fail, Strata raises a PEP 654 `ExceptionGroup` (or `BaseExceptionGroup` if any branch raised a non-`Exception` `BaseException`), catchable with `except*`:
+  - If **multiple** branches fail, Mostra raises a PEP 654 `ExceptionGroup` (or `BaseExceptionGroup` if any branch raised a non-`Exception` `BaseException`), catchable with `except*`:
 
 ```python
 try:
@@ -74,12 +74,12 @@ except* KeyError as eg:
 
 ## 2. Hybrid GIL-Free Mojo + Python Pipelines
 
-On standard GIL-enabled CPython, pure Python CPU-bound functions contend on the GIL when run across threads. Strata provides **`NativeTask`** stages that execute **completely without the GIL** across CPU cores, fuse consecutive native stages across `|` into a single native pass, and accelerate batch `.map(...)` / `map_task(...)` calls automatically. (See [DESIGN.md](../DESIGN.md) for plan fusion and C-ABI internals.)
+On standard GIL-enabled CPython, pure Python CPU-bound functions contend on the GIL when run across threads. Mostra provides **`NativeTask`** stages that execute **completely without the GIL** across CPU cores, fuse consecutive native stages across `|` into a single native pass, and accelerate batch `.map(...)` / `map_task(...)` calls automatically. (See [DESIGN.md](../DESIGN.md) for plan fusion and C-ABI internals.)
 
 ### Built-In GIL-Free Mojo Stages
 
 ```python
-from strata import (
+from mostra import (
     native_cpu_work,
     native_float_linear,
     native_float_poly,
@@ -114,9 +114,9 @@ print(hybrid(5))
 
 Here `fused(5)` computes `3*5 + 1 = 16`, `2*16 - 4 = 28`, and `0.5*28 + 1.25 = 15.25` with automatic `int -> float` widening, while `hybrid` mixes a fused native chain, a Python `@task`, and `native_cpu_work` in parallel before unpacking all three outputs into `join`.
 
-### Writing Custom GIL-Free Mojo Stages (`strata.native_stage.v1`)
+### Writing Custom GIL-Free Mojo Stages (`mostra.native_stage.v1`)
 
-When you need custom native logic beyond the built-in stages, a Mojo extension module can export a `"strata.native_stage.v1"` `PyCapsule` using `strata.interop.native_abi`. Because callbacks run without the GIL across worker threads, they must be thread-safe and must not touch Python objects.
+When you need custom native logic beyond the built-in stages, a Mojo extension module can export a `"mostra.native_stage.v1"` `PyCapsule` using `mostra.interop.native_abi`. Because callbacks run without the GIL across worker threads, they must be thread-safe and must not touch Python objects.
 
 Create `my_mojo_ext.mojo`:
 
@@ -125,7 +125,7 @@ from std.memory import OpaquePointer
 from std.os import abort
 from std.python import PythonObject
 from std.python.bindings import PythonModuleBuilder
-from strata.interop.native_abi import export_float_stage_capsule
+from mostra.interop.native_abi import export_float_stage_capsule
 
 def fast_sigmoid_approx(
     x: Float64, _ctx: Optional[OpaquePointer[MutUntrackedOrigin]]
@@ -151,17 +151,17 @@ def PyInit_my_mojo_ext() abi("C") -> PythonObject:
         abort(String("error creating my_mojo_ext:", e))
 ```
 
-Build the shared library (including Strata's precompiled `package/` directory on `-I` if building outside a Pixi workspace where `strata` is installed):
+Build the shared library (including Mostra's precompiled `package/` directory on `-I` if building outside a Pixi workspace where `mostra` is installed):
 
 ```bash
-mojo build -I /path/to/strata/package my_mojo_ext.mojo --emit shared-lib -o my_mojo_ext.so
+mojo build -I /path/to/mostra/package my_mojo_ext.mojo --emit shared-lib -o my_mojo_ext.so
 ```
 
 Then wrap the capsule in Python with `native_stage`:
 
 ```python
 import my_mojo_ext
-from strata import native_stage
+from mostra import native_stage
 
 my_stage = native_stage(my_mojo_ext.make_my_stage(), name="fast_sigmoid")
 pipe = my_stage & my_stage
@@ -176,10 +176,10 @@ print(pipe(1.0))  # (0.5, 0.5)
 
 ### Arrow Columnar Data & GPU Execution (`ArrowArray`, `gpu_arrow_*`, `export_arrow_*`)
 
-For high-throughput columnar and GPU workloads, Strata supports **Arrow-like data** via the Apache Arrow C Data Interface PyCapsule protocol (`__arrow_c_array__`):
+For high-throughput columnar and GPU workloads, Mostra supports **Arrow-like data** via the Apache Arrow C Data Interface PyCapsule protocol (`__arrow_c_array__`):
 
-- **Inputs accepted**: `strata.ArrowArray`, `pyarrow.Array`, `polars.Series`, `nanoarrow`, any object implementing `__arrow_c_array__()`, or 1D Python numeric sequences (`list`, `tuple`, `array.array`, `memoryview`).
-- **Outputs returned**: `strata.ArrowArray` (backed by a contiguous Mojo buffer), which implements `__arrow_c_array__()`, `.to_list()`, `.to_pyarrow()`, `.dtype` (`"float64"` or `"int64"`), `.nbytes`, `.data_ptr()`, indexing, and slicing.
+- **Inputs accepted**: `mostra.ArrowArray`, `pyarrow.Array`, `polars.Series`, `nanoarrow`, any object implementing `__arrow_c_array__()`, or 1D Python numeric sequences (`list`, `tuple`, `array.array`, `memoryview`).
+- **Outputs returned**: `mostra.ArrowArray` (backed by a contiguous Mojo buffer), which implements `__arrow_c_array__()`, `.to_list()`, `.to_pyarrow()`, `.dtype` (`"float64"` or `"int64"`), `.nbytes`, `.data_ptr()`, indexing, and slicing.
 - **Built-in GPU & CPU Arrow stages**:
   - `gpu_arrow_float_linear(scale, bias)` / `native_arrow_float_linear(scale, bias, use_gpu=False)`
   - `gpu_arrow_float_poly(c0, c1, c2)` / `native_arrow_float_poly(c0, c1, c2, use_gpu=False)`
@@ -187,7 +187,7 @@ For high-throughput columnar and GPU workloads, Strata supports **Arrow-like dat
   - Consecutive GPU float stages chained with `|` (`gpu_arrow_float_linear(...) | gpu_arrow_float_poly(...)`) automatically fuse on a single `DeviceContext` using ping-pong `DeviceBuffer`s — uploading to the GPU once and downloading back to host once.
 
 ```python
-from strata import (
+from mostra import (
     ArrowArray,
     gpu_arrow_float_linear,
     gpu_arrow_float_poly,
@@ -219,7 +219,7 @@ from std.python import PythonObject
 from std.python.bindings import PythonModuleBuilder
 from max.gpu import global_idx
 from max.gpu.host import DeviceContext
-from strata.interop.native_abi import export_arrow_float_stage_capsule
+from mostra.interop.native_abi import export_arrow_float_stage_capsule
 
 comptime BLOCK_SIZE = 256
 
@@ -288,7 +288,7 @@ Wrap `async def` functions with `@async_task` to compose them alongside sync `@t
 
 ```python
 import asyncio
-from strata import arun, async_task, native_int_linear, task
+from mostra import arun, async_task, native_int_linear, task
 
 @async_task
 async def fetch_a(x: int) -> int:
@@ -325,7 +325,7 @@ Inside `arun(...)`, `@async_task` stages are awaited directly on your event loop
 Inspect active interpreter and native capabilities with `is_gil_enabled()` and `runtime_info()`:
 
 ```python
-from strata import is_gil_enabled, runtime_info
+from mostra import is_gil_enabled, runtime_info
 
 print(runtime_info())
 # RuntimeInfo(python_version='3.15.2', gil_enabled=True, native_gil_free=True, cpu_count=8)

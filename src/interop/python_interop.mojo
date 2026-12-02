@@ -2,7 +2,7 @@
 
 from std.atomic import Atomic
 from std.benchmark import keep
-from std.ffi import _Global, c_int, c_long
+from std.ffi import _Global, c_char, c_int, c_long
 from std.memory import OpaquePointer
 from std.memory.alloc import Layout, ThinAllocation, alloc, dealloc
 from std.os import abort
@@ -20,8 +20,8 @@ from std.runtime._asyncrt import TaskGroup as TG
 from std.sys.info import num_logical_cores
 
 
-comptime NATIVE_STAGE_CAPSULE_NAME = StaticString("strata.native_stage.v1")
-"""PyCapsule name identifying a Strata C-ABI v1 native stage descriptor."""
+comptime NATIVE_STAGE_CAPSULE_NAME = StaticString("mostra.native_stage.v1")
+"""PyCapsule name identifying a Mostra C-ABI v1 native stage descriptor."""
 
 comptime ARROW_SCHEMA_CAPSULE_NAME = StaticString("arrow_schema")
 """Standard Apache Arrow C Data Interface PyCapsule name for `ArrowSchema`."""
@@ -178,7 +178,7 @@ def _init_capi_cache() -> _PyCapiCache:
 
 comptime _CAPI_CACHE = _Global[
     StorageType=_PyCapiCache,
-    "STRATA_PY_CAPI_CACHE",
+    "MOSTRA_PY_CAPI_CACHE",
     _init_capi_cache,
 ]
 
@@ -388,7 +388,7 @@ struct NativeValue(Copyable, Defaultable, Movable, TrivialRegisterPassable):
 
 @fieldwise_init
 struct NativeStageDescriptor(Copyable, Defaultable, Movable):
-    """C-ABI descriptor stored inside a `strata.native_stage.v1` PyCapsule."""
+    """C-ABI descriptor stored inside a `mostra.native_stage.v1` PyCapsule."""
 
     var kind: Int32
     """Stage signature kind (`NATIVE_KIND_INT64`, `NATIVE_KIND_FLOAT64`, or `NATIVE_KIND_VALUE`)."""
@@ -470,10 +470,10 @@ struct _NativeOp(Copyable, Defaultable, Movable, TrivialRegisterPassable):
     @staticmethod
     def from_stage(stage: NativeStage) -> Self:
         var fn_addr = 0
-        if case .Some(p) = stage.descriptor.fn_ptr:
+        if case .some(p) = stage.descriptor.fn_ptr:
             fn_addr = Int(p)
         var ctx_addr = 0
-        if case .Some(c) = stage.descriptor.ctx:
+        if case .some(c) = stage.descriptor.ctx:
             ctx_addr = Int(c)
         return Self(
             stage.op_kind,
@@ -490,10 +490,10 @@ struct _NativeOp(Copyable, Defaultable, Movable, TrivialRegisterPassable):
     @staticmethod
     def from_descriptor(desc: NativeStageDescriptor) -> Self:
         var fn_addr = 0
-        if case .Some(p) = desc.fn_ptr:
+        if case .some(p) = desc.fn_ptr:
             fn_addr = Int(p)
         var ctx_addr = 0
-        if case .Some(c) = desc.ctx:
+        if case .some(c) = desc.ctx:
             ctx_addr = Int(c)
         return Self(
             _OP_CAPSULE,
@@ -596,7 +596,7 @@ struct _NativeOp(Copyable, Defaultable, Movable, TrivialRegisterPassable):
                 OpaquePointer[MutUntrackedOrigin]
             ]()[]
             if self.fn_addr == Int(builtin_cap_opaque):
-                if case .Some(raw_ctx) = ctx_opt:
+                if case .some(raw_ctx) = ctx_opt:
                     var p = raw_ctx.unsafe_bitcast[_IntLinearCtx]()
                     return _checked_int_linear(
                         p[].scale, p[].bias, input.int_val
@@ -723,9 +723,9 @@ def _release_exported_arrow_array(
 ) abi("C"):
     if not arr_ptr[].release:
         return
-    if case .Some(raw_priv) = arr_ptr[].private_data:
+    if case .some(raw_priv) = arr_ptr[].private_data:
         var priv_ptr = raw_priv.unsafe_bitcast[_ArrowExportPrivateData]()
-        if case .Some(bufs) = priv_ptr[].buffers_ptr:
+        if case .some(bufs) = priv_ptr[].buffers_ptr:
             dealloc(
                 ThinAllocation(unsafe_owned_ptr=bufs).unsafe_with_layout(
                     Layout[
@@ -758,7 +758,7 @@ def _destroy_arrow_schema_capsule(capsule: PyObjectPtr) abi("C"):
             capsule, String(ARROW_SCHEMA_CAPSULE_NAME)
         )
         var schema_ptr = raw_ptr.unsafe_bitcast[ArrowCSchema]()
-        if case .Some(rel_fn) = schema_ptr[].release:
+        if case .some(rel_fn) = schema_ptr[].release:
             rel_fn(schema_ptr)
         dealloc(
             ThinAllocation(unsafe_owned_ptr=schema_ptr).unsafe_with_layout(
@@ -778,7 +778,7 @@ def _destroy_arrow_array_capsule(capsule: PyObjectPtr) abi("C"):
             capsule, String(ARROW_ARRAY_CAPSULE_NAME)
         )
         var arr_ptr = raw_ptr.unsafe_bitcast[ArrowCArray]()
-        if case .Some(rel_fn) = arr_ptr[].release:
+        if case .some(rel_fn) = arr_ptr[].release:
             rel_fn(arr_ptr)
         dealloc(
             ThinAllocation(unsafe_owned_ptr=arr_ptr).unsafe_with_layout(
@@ -791,7 +791,7 @@ def _destroy_arrow_array_capsule(capsule: PyObjectPtr) abi("C"):
 
 
 struct ArrowBuffer(Copyable, Defaultable, Movable, Writable):
-    """Contiguous native Mojo columnar buffer backing a `strata.ArrowArray`."""
+    """Contiguous native Mojo columnar buffer backing a `mostra.ArrowArray`."""
 
     var kind: Int32
     """Column kind (`NATIVE_KIND_ARROW_FLOAT64` or `NATIVE_KIND_ARROW_INT64`)."""
@@ -904,7 +904,7 @@ struct ArrowBuffer(Copyable, Defaultable, Movable, Writable):
         Raises:
             Error instructing callers to use factory constructors.
         """
-        raise "Use strata.ArrowArray(...) or mojo_strata.ArrowBuffer.from_py(...) to construct an ArrowBuffer."
+        raise "Use mostra.ArrowArray(...) or mojo_mostra.ArrowBuffer.from_py(...) to construct an ArrowBuffer."
 
     @staticmethod
     def from_py(
@@ -917,7 +917,7 @@ struct ArrowBuffer(Copyable, Defaultable, Movable, Writable):
             dtype_obj: Target dtype string (`"float64"`, `"int64"`, or `"auto"`).
 
         Returns:
-            Allocated `mojo_strata.ArrowBuffer` Python object.
+            Allocated `mojo_mostra.ArrowBuffer` Python object.
 
         Raises:
             Error if unboxing or dtype validation fails.
@@ -943,7 +943,7 @@ struct ArrowBuffer(Copyable, Defaultable, Movable, Writable):
             )
 
         var unboxed = _unbox_for_arrow(values, target_kind)
-        if case .Some(exc) = unboxed[1]:
+        if case .some(exc) = unboxed[1]:
             return _restore_python_exception(exc)
         var buf = unboxed[0].copy()
         return PythonObject(alloc=buf^)
@@ -1040,7 +1040,7 @@ struct ArrowBuffer(Copyable, Defaultable, Movable, Writable):
             Error if `idx_obj` is not an integer or is out of range.
         """
         var idx_res = _extract_int64_arg(idx_obj, "index")
-        if case .Some(exc) = idx_res[1]:
+        if case .some(exc) = idx_res[1]:
             return _restore_python_exception(exc)
         var n = self_ptr[].num_elements()
         var idx = Int(idx_res[0])
@@ -1326,9 +1326,31 @@ def _restore_raised_exception(exc_ptr: PyObjectPtr):
     ref cpython = Python().cpython()
     if Bool(exc_ptr):
         var exc_type = cpython.PyObject_Type(exc_ptr)
-        cpython.PyErr_Restore(exc_type, exc_ptr, PyObjectPtr())
+        var restore_fn = cpython.lib.borrow().get_function[
+            def(PyObjectPtr, PyObjectPtr, PyObjectPtr) thin abi("C") -> None
+        ]("PyErr_Restore")
+        restore_fn(exc_type, exc_ptr, PyObjectPtr())
     else:
         cpython.PyErr_Clear()
+
+
+def _pycapsule_is_valid(capsule: PyObjectPtr, var name: String) -> Bool:
+    """Return True if `capsule` is a valid PyCapsule with the given `name`."""
+    if not Bool(capsule):
+        return False
+    ref cpython = Python().cpython()
+    var fn_ptr = cpython.lib.borrow().get_function[
+        def(
+            PyObjectPtr, Pointer[c_char, ImmAnyOrigin]
+        ) thin abi("C") -> c_int
+    ]("PyCapsule_IsValid")
+    return (
+        fn_ptr(
+            capsule,
+            name.as_c_string_span().ptr().as_unsafe_any_origin(),
+        )
+        != 0
+    )
 
 
 def _get_exc_global(exc_name: String) -> PyObjectPtr:
@@ -1401,7 +1423,7 @@ def _checked_int_linear(
 ) -> _NativeEvalResult:
     """Evaluate `scale * x + bias` in `Int128` and report `Int64` overflow."""
     var acc = Int128(scale) * Int128(x) + Int128(bias)
-    if acc < Int128(Int64.MIN) or acc > Int128(Int64.MAX):
+    if acc < Int128(Int64.min) or acc > Int128(Int64.max):
         return _NativeEvalResult(NativeValue(), _NATIVE_STATUS_OVERFLOW)
     return _NativeEvalResult(NativeValue.from_int(Int64(acc)), 0)
 
@@ -1504,7 +1526,7 @@ def _unbox_from_arrow_c_capsules(
 ) -> Tuple[ArrowBuffer, Optional[PythonObject]]:
     """Extract an `ArrowBuffer` from `("arrow_schema", "arrow_array")` PyCapsules."""
     ref cpython = Python().cpython()
-    if not cpython.PyCapsule_IsValid(
+    if not _pycapsule_is_valid(
         schema_cap._obj_ptr, String(ARROW_SCHEMA_CAPSULE_NAME)
     ):
         return (
@@ -1514,7 +1536,7 @@ def _unbox_from_arrow_c_capsules(
                 "Expected a PyCapsule named 'arrow_schema' from __arrow_c_array__()",
             ),
         )
-    if not cpython.PyCapsule_IsValid(
+    if not _pycapsule_is_valid(
         array_cap._obj_ptr, String(ARROW_ARRAY_CAPSULE_NAME)
     ):
         return (
@@ -1551,7 +1573,7 @@ def _unbox_from_arrow_c_capsules(
 
     var fmt_byte: UInt8 = 0
     var fmt_second: UInt8 = 0
-    if case .Some(fmt_p) = schema_ptr[].format:
+    if case .some(fmt_p) = schema_ptr[].format:
         fmt_byte = fmt_p[unsafe_offset=0]
         fmt_second = fmt_p[unsafe_offset=1]
 
@@ -1561,9 +1583,9 @@ def _unbox_from_arrow_c_capsules(
         and fmt_byte != UInt8(ord("l"))
         and fmt_byte != UInt8(ord("i"))
     ):
-        if case .Some(rel_a) = array_ptr[].release:
+        if case .some(rel_a) = array_ptr[].release:
             rel_a(array_ptr)
-        if case .Some(rel_s) = schema_ptr[].release:
+        if case .some(rel_s) = schema_ptr[].release:
             rel_s(schema_ptr)
         return (
             ArrowBuffer(),
@@ -1574,9 +1596,9 @@ def _unbox_from_arrow_c_capsules(
         )
 
     if array_ptr[].null_count > 0:
-        if case .Some(rel_a) = array_ptr[].release:
+        if case .some(rel_a) = array_ptr[].release:
             rel_a(array_ptr)
-        if case .Some(rel_s) = schema_ptr[].release:
+        if case .some(rel_s) = schema_ptr[].release:
             rel_s(schema_ptr)
         return (
             ArrowBuffer(),
@@ -1588,9 +1610,9 @@ def _unbox_from_arrow_c_capsules(
 
     var is_src_int = fmt_byte == UInt8(ord("l")) or fmt_byte == UInt8(ord("i"))
     if expected_kind == NATIVE_KIND_ARROW_INT64 and not is_src_int:
-        if case .Some(rel_a) = array_ptr[].release:
+        if case .some(rel_a) = array_ptr[].release:
             rel_a(array_ptr)
-        if case .Some(rel_s) = schema_ptr[].release:
+        if case .some(rel_s) = schema_ptr[].release:
             rel_s(schema_ptr)
         return (
             ArrowBuffer(),
@@ -1607,9 +1629,9 @@ def _unbox_from_arrow_c_capsules(
     var n = Int(array_ptr[].length)
     var offset = Int(array_ptr[].offset)
     if n < 0 or offset < 0:
-        if case .Some(rel_a) = array_ptr[].release:
+        if case .some(rel_a) = array_ptr[].release:
             rel_a(array_ptr)
-        if case .Some(rel_s) = schema_ptr[].release:
+        if case .some(rel_s) = schema_ptr[].release:
             rel_s(schema_ptr)
         return (
             ArrowBuffer(),
@@ -1617,9 +1639,9 @@ def _unbox_from_arrow_c_capsules(
         )
 
     if n == 0:
-        if case .Some(rel_a) = array_ptr[].release:
+        if case .some(rel_a) = array_ptr[].release:
             rel_a(array_ptr)
-        if case .Some(rel_s) = schema_ptr[].release:
+        if case .some(rel_s) = schema_ptr[].release:
             rel_s(schema_ptr)
         if out_is_int:
             return (ArrowBuffer(ints=List[Int64]()), None)
@@ -1627,13 +1649,13 @@ def _unbox_from_arrow_c_capsules(
 
     var data_opaque: Optional[OpaquePointer[ImmUntrackedOrigin]] = None
     if array_ptr[].n_buffers >= 2:
-        if case .Some(bufs) = array_ptr[].buffers:
+        if case .some(bufs) = array_ptr[].buffers:
             data_opaque = bufs[unsafe_offset=1]
 
     if not data_opaque:
-        if case .Some(rel_a) = array_ptr[].release:
+        if case .some(rel_a) = array_ptr[].release:
             rel_a(array_ptr)
-        if case .Some(rel_s) = schema_ptr[].release:
+        if case .some(rel_s) = schema_ptr[].release:
             rel_s(schema_ptr)
         return (
             ArrowBuffer(),
@@ -1673,9 +1695,9 @@ def _unbox_from_arrow_c_capsules(
                 flts[i] = Float64(src_i32[unsafe_offset=i])
         result_buf = ArrowBuffer(floats=flts^)
 
-    if case .Some(rel_a) = array_ptr[].release:
+    if case .some(rel_a) = array_ptr[].release:
         rel_a(array_ptr)
-    if case .Some(rel_s) = schema_ptr[].release:
+    if case .some(rel_s) = schema_ptr[].release:
         rel_s(schema_ptr)
     return (result_buf^, None)
 
@@ -1686,7 +1708,7 @@ def _unbox_for_arrow(
     """Extract an `ArrowBuffer` from `ArrowArray`, `__arrow_c_array__`, or a sequence."""
     # 1. Fast path: direct ArrowBuffer or wrapper with `_buffer`
     try:
-        if case .Some(ab_ptr) = py_val._try_downcast_value[ArrowBuffer]():
+        if case .some(ab_ptr) = py_val._try_downcast_value[ArrowBuffer]():
             if (
                 expected_kind == NATIVE_KIND_ARROW_INT64
                 and ab_ptr[].kind != NATIVE_KIND_ARROW_INT64
@@ -1712,7 +1734,7 @@ def _unbox_for_arrow(
     if cpython.PyObject_HasAttrString(py_val._obj_ptr, "_buffer") != 0:
         try:
             var inner_obj = py_val._buffer
-            if case .Some(ab_ptr) = inner_obj._try_downcast_value[ArrowBuffer]():
+            if case .some(ab_ptr) = inner_obj._try_downcast_value[ArrowBuffer]():
                 if (
                     expected_kind == NATIVE_KIND_ARROW_INT64
                     and ab_ptr[].kind != NATIVE_KIND_ARROW_INT64
@@ -1901,7 +1923,7 @@ def _unbox_for_arrow(
 
 
 def _box_from_arrow(var buf: ArrowBuffer) -> _CallResult:
-    """Wrap an `ArrowBuffer` into `strata.ArrowArray` (or `mojo_strata.ArrowBuffer`) while holding the GIL."""
+    """Wrap an `ArrowBuffer` into `mostra.ArrowArray` (or `mojo_mostra.ArrowBuffer`) while holding the GIL."""
     try:
         var py_buf = PythonObject(alloc=buf^)
         var cache = _CAPI_CACHE.get_or_create_ptr()
@@ -1989,7 +2011,7 @@ def _eval_arrow_ops(
             var b = op.i_p1
             for i in range(n):
                 var acc = Int128(s) * Int128(cur.int_data[i]) + Int128(b)
-                if acc < Int128(Int64.MIN) or acc > Int128(Int64.MAX):
+                if acc < Int128(Int64.min) or acc > Int128(Int64.max):
                     return _ArrowEvalResult(
                         ArrowBuffer(), _NATIVE_STATUS_OVERFLOW
                     )
@@ -2226,7 +2248,7 @@ struct NativeStage(Copyable, Movable, Writable):
         var in_k = op.input_kind()
         if _is_arrow_kind(in_k):
             var unboxed_arr = _unbox_for_arrow(msg, in_k)
-            if case .Some(exc) = unboxed_arr[1]:
+            if case .some(exc) = unboxed_arr[1]:
                 return _CallResult(error=exc)
             var in_buf = unboxed_arr[0].copy()
             var op_ptr = Pointer(to=op).as_imm().unsafe_origin_cast[
@@ -2243,7 +2265,7 @@ struct NativeStage(Copyable, Movable, Writable):
             return _box_from_arrow(arr_res.buffer.copy())
 
         var unboxed = _unbox_for_native(msg, in_k)
-        if case .Some(exc) = unboxed[1]:
+        if case .some(exc) = unboxed[1]:
             return _CallResult(error=exc)
         var in_val = unboxed[0]
         var eval_res: _NativeEvalResult
@@ -2297,7 +2319,7 @@ struct NativeStage(Copyable, Movable, Writable):
             Error instructing callers to use factory constructors.
         """
         raise (
-            "Use mojo_strata.native_from_capsule or built-in native_* "
+            "Use mojo_mostra.native_from_capsule or built-in native_* "
             "factories to construct a NativeStage."
         )
 
@@ -2318,7 +2340,7 @@ struct NativeStage(Copyable, Movable, Writable):
             Error on invalid input type or native execution failure.
         """
         var res = self_ptr[]._call_result(v)
-        if case .Some(exc) = res.error:
+        if case .some(exc) = res.error:
             return _restore_python_exception(exc)
         return res.value
 
@@ -2408,12 +2430,12 @@ struct NativeStage(Copyable, Movable, Writable):
 def _try_stage_from_capsule(
     obj: PythonObject, name: String = "native_capsule"
 ) -> Optional[NativeStage]:
-    """Extract a `NativeStage` if `obj` is a valid `strata.native_stage.v1` capsule."""
-    ref cpython = Python().cpython()
-    if not cpython.PyCapsule_IsValid(
+    """Extract a `NativeStage` if `obj` is a valid `mostra.native_stage.v1` capsule."""
+    if not _pycapsule_is_valid(
         obj._obj_ptr, String(NATIVE_STAGE_CAPSULE_NAME)
     ):
         return None
+    ref cpython = Python().cpython()
     try:
         var raw_ptr = cpython.PyCapsule_GetPointer(
             obj._obj_ptr, String(NATIVE_STAGE_CAPSULE_NAME)
@@ -2428,7 +2450,7 @@ def _try_stage_from_capsule(
 def _try_extract_native_stage(obj: PythonObject) -> Optional[NativeStage]:
     """Return a `NativeStage` if `obj` is a `NativeStage` or valid capsule."""
     try:
-        if case .Some(ns_ptr) = obj._try_downcast_value[NativeStage]():
+        if case .some(ns_ptr) = obj._try_downcast_value[NativeStage]():
             return ns_ptr[].copy()
     except:
         pass
@@ -2440,14 +2462,14 @@ def _try_append_native_ops(
 ) -> Bool:
     """Append compact `_NativeOp`s if `obj` is a NativeStage, valid capsule, or pure-native serial TaskGroup."""
     try:
-        if case .Some(ns_ptr) = obj._try_downcast_value[NativeStage]():
+        if case .some(ns_ptr) = obj._try_downcast_value[NativeStage]():
             out_ops.append(_NativeOp.from_stage(ns_ptr[]))
             return True
     except:
         pass
 
     try:
-        if case .Some(grp_ptr) = obj._try_downcast_value[TaskGroup]():
+        if case .some(grp_ptr) = obj._try_downcast_value[TaskGroup]():
             if grp_ptr[].is_pure_native_serial():
                 for op in grp_ptr[]._plan_ops:
                     out_ops.append(op)
@@ -2457,7 +2479,7 @@ def _try_append_native_ops(
         pass
 
     ref cpython = Python().cpython()
-    if cpython.PyCapsule_IsValid(
+    if _pycapsule_is_valid(
         obj._obj_ptr, String(NATIVE_STAGE_CAPSULE_NAME)
     ):
         try:
@@ -2473,9 +2495,9 @@ def _try_append_native_ops(
 
 
 def _is_nested_task_group(obj: PythonObject) -> Bool:
-    """Return `True` if `obj` is a `mojo_strata.TaskGroup` instance."""
+    """Return `True` if `obj` is a `mojo_mostra.TaskGroup` instance."""
     try:
-        if case .Some(_) = obj._try_downcast_value[TaskGroup]():
+        if case .some(_) = obj._try_downcast_value[TaskGroup]():
             return True
     except:
         pass
@@ -2516,7 +2538,7 @@ def _invoke_py_callable(task: PythonObject, msg: PythonObject) -> _CallResult:
 def _invoke_nested_group(task: PythonObject, msg: PythonObject) -> _CallResult:
     """Invoke a pre-classified nested `TaskGroup` directly while holding the GIL."""
     try:
-        if case .Some(grp_ptr) = task._try_downcast_value[TaskGroup]():
+        if case .some(grp_ptr) = task._try_downcast_value[TaskGroup]():
             return grp_ptr[]._call_result(msg)
     except:
         pass
@@ -2529,12 +2551,12 @@ def _invoke_py(task: PythonObject, msg: PythonObject) -> _CallResult:
     Must be called while holding the GIL.
     """
     try:
-        if case .Some(grp_ptr) = task._try_downcast_value[TaskGroup]():
+        if case .some(grp_ptr) = task._try_downcast_value[TaskGroup]():
             return grp_ptr[]._call_result(msg)
     except:
         pass
 
-    if case .Some(native) = _try_extract_native_stage(task):
+    if case .some(native) = _try_extract_native_stage(task):
         return native._call_result(msg)
 
     return _invoke_py_callable(task, msg)
@@ -2562,7 +2584,7 @@ def _tp_call_native_stage(
     args_ptr: PyObjectPtr,
     kwargs_ptr: PyObjectPtr,
 ) abi("C") -> PyObjectPtr:
-    """CPython `tp_call` slot making `mojo_strata.NativeStage` directly callable."""
+    """CPython `tp_call` slot making `mojo_mostra.NativeStage` directly callable."""
     ref cpython = Python().cpython()
     if Bool(kwargs_ptr) and cpython.PyObject_Length(kwargs_ptr) > 0:
         var err_type = cpython.get_error_global("PyExc_TypeError")
@@ -2582,9 +2604,9 @@ def _tp_call_native_stage(
         return PyObjectPtr()
     var arg = PythonObject(from_borrowed=arg_ptr)
     try:
-        if case .Some(ns_ptr) = py_self._try_downcast_value[NativeStage]():
+        if case .some(ns_ptr) = py_self._try_downcast_value[NativeStage]():
             var res = ns_ptr[]._call_result(arg)
-            if case .Some(exc) = res.error:
+            if case .some(exc) = res.error:
                 _ = _restore_python_exception(exc)
                 return PyObjectPtr()
             var out = res.value
@@ -2595,7 +2617,7 @@ def _tp_call_native_stage(
         cpython.PyErr_SetString(err_type, msg.as_c_string_span().ptr())
         return PyObjectPtr()
     var err_type = cpython.get_error_global("PyExc_TypeError")
-    var msg = String("Expected a mojo_strata.NativeStage instance")
+    var msg = String("Expected a mojo_mostra.NativeStage instance")
     cpython.PyErr_SetString(err_type, msg.as_c_string_span().ptr())
     return PyObjectPtr()
 
@@ -2660,7 +2682,7 @@ __async def _run_py_callable_task(
 ):
     with GILAcquired(Python()):
         var res = _invoke_py_callable(task_ptr[], msg_ptr[])
-        if case .Some(exc) = res.error:
+        if case .some(exc) = res.error:
             err_ptr[] = exc
         else:
             out_ptr[] = res.value
@@ -2674,7 +2696,7 @@ __async def _run_nested_group_task(
 ):
     with GILAcquired(Python()):
         var res = _invoke_nested_group(task_ptr[], msg_ptr[])
-        if case .Some(exc) = res.error:
+        if case .some(exc) = res.error:
             err_ptr[] = exc
         else:
             out_ptr[] = res.value
@@ -2792,7 +2814,7 @@ def _map_arrow_ops_py(
             break
         var item_obj = PythonObject(from_owned=next_item_ptr)
         var unboxed = _unbox_for_arrow(item_obj, expected_kind)
-        if case .Some(exc) = unboxed[1]:
+        if case .some(exc) = unboxed[1]:
             return _restore_python_exception(exc)
         inputs.append(unboxed[0].copy())
 
@@ -2855,7 +2877,7 @@ def _map_arrow_ops_py(
                 _native_status_to_error(eval_res.status)
             )
         var boxed = _box_from_arrow(eval_res.buffer.copy())
-        if case .Some(exc) = boxed.error:
+        if case .some(exc) = boxed.error:
             _ = PythonObject(from_owned=list_ptr)
             return _restore_python_exception(exc)
         var val_obj = boxed.value
@@ -2922,7 +2944,7 @@ def _map_native_ops_py(
             break
         var item_obj = PythonObject(from_owned=next_item_ptr)
         var unboxed = _unbox_for_native(item_obj, expected_kind)
-        if case .Some(exc) = unboxed[1]:
+        if case .some(exc) = unboxed[1]:
             return _restore_python_exception(exc)
         inputs.append(unboxed[0])
 
@@ -2995,7 +3017,7 @@ def _map_native_ops_py(
                 _native_status_to_error(eval_res.status)
             )
         var boxed = _box_from_native(eval_res.value)
-        if case .Some(exc) = boxed.error:
+        if case .some(exc) = boxed.error:
             _ = PythonObject(from_owned=list_ptr)
             return _restore_python_exception(exc)
         var val_obj = boxed.value
@@ -3022,7 +3044,7 @@ struct _IntLinearCtx(Copyable, Movable):
 def _capsule_int_linear_fn(
     x: Int64, ctx: Optional[OpaquePointer[MutUntrackedOrigin]]
 ) abi("C") -> Int64:
-    if case .Some(raw_ctx) = ctx:
+    if case .some(raw_ctx) = ctx:
         var p = raw_ctx.unsafe_bitcast[_IntLinearCtx]()
         var acc = Int128(p[].scale) * Int128(x) + Int128(p[].bias)
         return Int64(acc)
@@ -3045,10 +3067,10 @@ def _destroy_int_linear_capsule(capsule: PyObjectPtr) abi("C"):
             capsule, String(NATIVE_STAGE_CAPSULE_NAME)
         )
         var desc_ptr = raw_ptr.unsafe_bitcast[NativeStageDescriptor]()
-        if case .Some(deleter) = desc_ptr[].ctx_deleter:
-            if case .Some(raw_ctx) = desc_ptr[].ctx:
+        if case .some(deleter) = desc_ptr[].ctx_deleter:
+            if case .some(raw_ctx) = desc_ptr[].ctx:
                 deleter(raw_ctx)
-        elif case .Some(raw_ctx) = desc_ptr[].ctx:
+        elif case .some(raw_ctx) = desc_ptr[].ctx:
             _delete_int_linear_ctx(raw_ctx)
         dealloc(
             ThinAllocation(
@@ -3063,26 +3085,26 @@ def _destroy_int_linear_capsule(capsule: PyObjectPtr) abi("C"):
 def native_from_capsule(
     capsule: PythonObject, name: PythonObject
 ) raises -> PythonObject:
-    """Wrap a `strata.native_stage.v1` PyCapsule into a GIL-free `NativeStage`.
+    """Wrap a `mostra.native_stage.v1` PyCapsule into a GIL-free `NativeStage`.
 
     Args:
-        capsule: CPython `PyCapsule` named `"strata.native_stage.v1"`.
+        capsule: CPython `PyCapsule` named `"mostra.native_stage.v1"`.
         name: Human-readable stage name string.
 
     Returns:
-        A `mojo_strata.NativeStage` executing the capsule without the GIL.
+        A `mojo_mostra.NativeStage` executing the capsule without the GIL.
 
     Raises:
-        Error if `capsule` is not a valid `strata.native_stage.v1` PyCapsule.
+        Error if `capsule` is not a valid `mostra.native_stage.v1` PyCapsule.
     """
     var stage_name = String(py=name)
-    if case .Some(stage) = _try_stage_from_capsule(capsule, stage_name):
+    if case .some(stage) = _try_stage_from_capsule(capsule, stage_name):
         var owned_stage = stage.copy()
         return PythonObject(alloc=owned_stage^)
     return _restore_python_exception(
         _make_py_error(
             "TypeError",
-            "Expected a valid PyCapsule named 'strata.native_stage.v1'",
+            "Expected a valid PyCapsule named 'mostra.native_stage.v1'",
         )
     )
 
@@ -3098,16 +3120,16 @@ def native_int_linear(
         name: Stage display name.
 
     Returns:
-        A `mojo_strata.NativeStage` for `int -> int`.
+        A `mojo_mostra.NativeStage` for `int -> int`.
 
     Raises:
         Error if argument conversion fails.
     """
     var s_res = _extract_int64_arg(scale, "scale")
-    if case .Some(exc) = s_res[1]:
+    if case .some(exc) = s_res[1]:
         return _restore_python_exception(exc)
     var b_res = _extract_int64_arg(bias, "bias")
-    if case .Some(exc) = b_res[1]:
+    if case .some(exc) = b_res[1]:
         return _restore_python_exception(exc)
     var s = s_res[0]
     var b = b_res[0]
@@ -3134,7 +3156,7 @@ def native_float_linear(
         name: Stage display name.
 
     Returns:
-        A `mojo_strata.NativeStage` for `float -> float`.
+        A `mojo_mostra.NativeStage` for `float -> float`.
 
     Raises:
         Error if argument conversion fails.
@@ -3165,7 +3187,7 @@ def native_float_poly(
         name: Stage display name.
 
     Returns:
-        A `mojo_strata.NativeStage` for `float -> float`.
+        A `mojo_mostra.NativeStage` for `float -> float`.
 
     Raises:
         Error if argument conversion fails.
@@ -3196,7 +3218,7 @@ def native_cpu_work(
         name: Stage display name.
 
     Returns:
-        A `mojo_strata.NativeStage` performing pure-Mojo arithmetic without the GIL.
+        A `mojo_mostra.NativeStage` performing pure-Mojo arithmetic without the GIL.
 
     Raises:
         Error if argument conversion fails.
@@ -3218,23 +3240,23 @@ def native_cpu_work(
 def make_int_linear_capsule(
     scale: PythonObject, bias: PythonObject
 ) raises -> PythonObject:
-    """Create a `strata.native_stage.v1` PyCapsule implementing `scale * x + bias`.
+    """Create a `mostra.native_stage.v1` PyCapsule implementing `scale * x + bias`.
 
     Args:
         scale: Integer multiplier.
         bias: Integer offset.
 
     Returns:
-        A CPython `PyCapsule` conforming to the `strata.native_stage.v1` ABI.
+        A CPython `PyCapsule` conforming to the `mostra.native_stage.v1` ABI.
 
     Raises:
         Error if argument conversion or capsule allocation fails.
     """
     var s_res = _extract_int64_arg(scale, "scale")
-    if case .Some(exc) = s_res[1]:
+    if case .some(exc) = s_res[1]:
         return _restore_python_exception(exc)
     var b_res = _extract_int64_arg(bias, "bias")
-    if case .Some(exc) = b_res[1]:
+    if case .some(exc) = b_res[1]:
         return _restore_python_exception(exc)
     var s = s_res[0]
     var b = b_res[0]
@@ -3283,7 +3305,7 @@ def make_int_linear_capsule(
 
 
 def _set_arrow_wrapper(wrapper_fn: PythonObject) raises -> PythonObject:
-    """Register the Python `strata.ArrowArray._from_buffer` factory hook."""
+    """Register the Python `mostra.ArrowArray._from_buffer` factory hook."""
     ref cpython = Python().cpython()
     var cache = _CAPI_CACHE.get_or_create_ptr()
     if Bool(cache[].arrow_wrapper_fn):
@@ -3326,16 +3348,16 @@ def native_arrow_int_linear(
         name: Stage display name.
 
     Returns:
-        A `mojo_strata.NativeStage` for Arrow `int64` columns.
+        A `mojo_mostra.NativeStage` for Arrow `int64` columns.
 
     Raises:
         Error if argument conversion fails.
     """
     var s_res = _extract_int64_arg(scale, "scale")
-    if case .Some(exc) = s_res[1]:
+    if case .some(exc) = s_res[1]:
         return _restore_python_exception(exc)
     var b_res = _extract_int64_arg(bias, "bias")
-    if case .Some(exc) = b_res[1]:
+    if case .some(exc) = b_res[1]:
         return _restore_python_exception(exc)
     var gpu_flag = 1.0 if Bool(py=use_gpu) else 0.0
     var stage_name = String(py=name)
@@ -3366,7 +3388,7 @@ def native_arrow_float_linear(
         name: Stage display name.
 
     Returns:
-        A `mojo_strata.NativeStage` for Arrow `float64` columns.
+        A `mojo_mostra.NativeStage` for Arrow `float64` columns.
 
     Raises:
         Error if argument conversion fails.
@@ -3404,7 +3426,7 @@ def native_arrow_float_poly(
         name: Stage display name.
 
     Returns:
-        A `mojo_strata.NativeStage` for Arrow `float64` columns.
+        A `mojo_mostra.NativeStage` for Arrow `float64` columns.
 
     Raises:
         Error if argument conversion fails.
@@ -3448,7 +3470,7 @@ def _capsule_arrow_float_linear_fn(
     var scale: Float64 = 1.0
     var bias: Float64 = 0.0
     var use_gpu = False
-    if case .Some(raw_ctx) = ctx:
+    if case .some(raw_ctx) = ctx:
         var p = raw_ctx.unsafe_bitcast[_ArrowFloatLinearCtx]()
         scale = p[].scale
         bias = p[].bias
@@ -3491,7 +3513,7 @@ def _delete_arrow_float_linear_ctx(
 def make_arrow_float_linear_capsule(
     scale: PythonObject, bias: PythonObject, use_gpu: PythonObject
 ) raises -> PythonObject:
-    """Create a `strata.native_stage.v1` PyCapsule of kind `NATIVE_KIND_ARROW_FLOAT64`.
+    """Create a `mostra.native_stage.v1` PyCapsule of kind `NATIVE_KIND_ARROW_FLOAT64`.
 
     Args:
         scale: Float64 multiplier.
@@ -3499,7 +3521,7 @@ def make_arrow_float_linear_capsule(
         use_gpu: Boolean flag enabling GPU execution when available.
 
     Returns:
-        A CPython `PyCapsule` conforming to the `strata.native_stage.v1` Arrow ABI.
+        A CPython `PyCapsule` conforming to the `mostra.native_stage.v1` Arrow ABI.
 
     Raises:
         Error if argument conversion or capsule allocation fails.
@@ -3575,18 +3597,18 @@ def _register_gpu_backend(
         pass
 
 
-def _init_mojo_strata_module() -> PythonObject:
-    """Build and finalize the `mojo_strata` CPython extension module.
+def _init_mojo_mostra_module() -> PythonObject:
+    """Build and finalize the `mojo_mostra` CPython extension module.
 
     Returns:
         The initialized Python module object.
     """
     try:
         _ = _CAPI_CACHE.get_or_create_ptr()
-        var strata = PythonModuleBuilder("mojo_strata")
+        var mostra = PythonModuleBuilder("mojo_mostra")
 
         ref tg_builder = (
-            strata.add_type[TaskGroup]("mojo_strata.TaskGroup")
+            mostra.add_type[TaskGroup]("mojo_mostra.TaskGroup")
             .def_staticmethod[TaskGroup.from_tasks](
                 "from_tasks",
                 "Build a TaskGroup from a sequence of tasks and mode (0 serial, 1 parallel) in O(N).",
@@ -3616,7 +3638,7 @@ def _init_mojo_strata_module() -> PythonObject:
         tg_builder._insert_slot(PyType_Slot.tp_init(_tp_init_task_group))
 
         ref ns_builder = (
-            strata.add_type[NativeStage]("mojo_strata.NativeStage")
+            mostra.add_type[NativeStage]("mojo_mostra.NativeStage")
             .def_py_init[NativeStage.py_init]()
             .def_method[NativeStage.call](
                 "call", "Execute this native stage without holding the GIL."
@@ -3642,7 +3664,7 @@ def _init_mojo_strata_module() -> PythonObject:
         ns_builder._insert_slot(PyType_Slot(_PY_TP_CALL, ns_call_opaque))
 
         _ = (
-            strata.add_type[ArrowBuffer]("mojo_strata.ArrowBuffer")
+            mostra.add_type[ArrowBuffer]("mojo_mostra.ArrowBuffer")
             .def_py_init[ArrowBuffer.py_init]()
             .def_staticmethod[ArrowBuffer.from_py](
                 "from_py",
@@ -3675,79 +3697,79 @@ def _init_mojo_strata_module() -> PythonObject:
             )
         )
 
-        strata.def_function[_set_arrow_wrapper](
+        mostra.def_function[_set_arrow_wrapper](
             "_set_arrow_wrapper",
             "Register the Python ArrowArray wrapper constructor.",
         )
-        strata.def_function[has_gpu](
+        mostra.def_function[has_gpu](
             "has_gpu",
             "Return True if a supported GPU accelerator is available.",
         )
-        strata.def_function[native_from_capsule](
+        mostra.def_function[native_from_capsule](
             "native_from_capsule",
-            "Wrap a strata.native_stage.v1 PyCapsule into a NativeStage.",
+            "Wrap a mostra.native_stage.v1 PyCapsule into a NativeStage.",
         )
-        strata.def_function[native_int_linear](
+        mostra.def_function[native_int_linear](
             "native_int_linear",
             "Create a GIL-free integer linear NativeStage (scale * x + bias).",
         )
-        strata.def_function[native_float_linear](
+        mostra.def_function[native_float_linear](
             "native_float_linear",
             "Create a GIL-free float64 linear NativeStage (scale * x + bias).",
         )
-        strata.def_function[native_float_poly](
+        mostra.def_function[native_float_poly](
             "native_float_poly",
             "Create a GIL-free quadratic float64 NativeStage (c2*x^2 + c1*x + c0).",
         )
-        strata.def_function[native_cpu_work](
+        mostra.def_function[native_cpu_work](
             "native_cpu_work",
             "Create a deterministic GIL-free Mojo CPU compute NativeStage.",
         )
-        strata.def_function[native_arrow_int_linear](
+        mostra.def_function[native_arrow_int_linear](
             "native_arrow_int_linear",
             "Create a GIL-free (CPU or GPU) Arrow int64 linear NativeStage.",
         )
-        strata.def_function[native_arrow_float_linear](
+        mostra.def_function[native_arrow_float_linear](
             "native_arrow_float_linear",
             "Create a GIL-free (CPU or GPU) Arrow float64 linear NativeStage.",
         )
-        strata.def_function[native_arrow_float_poly](
+        mostra.def_function[native_arrow_float_poly](
             "native_arrow_float_poly",
             "Create a GIL-free (CPU or GPU) Arrow float64 polynomial NativeStage.",
         )
-        strata.def_function[make_int_linear_capsule](
+        mostra.def_function[make_int_linear_capsule](
             "make_int_linear_capsule",
-            "Create a strata.native_stage.v1 PyCapsule implementing scale * x + bias.",
+            "Create a mostra.native_stage.v1 PyCapsule implementing scale * x + bias.",
         )
-        strata.def_function[make_arrow_float_linear_capsule](
+        mostra.def_function[make_arrow_float_linear_capsule](
             "make_arrow_float_linear_capsule",
-            "Create a strata.native_stage.v1 Arrow float64 PyCapsule implementing scale * x + bias.",
+            "Create a mostra.native_stage.v1 Arrow float64 PyCapsule implementing scale * x + bias.",
         )
 
-        var mod = strata.finalize()
+        var mod = mostra.finalize()
         var builtins = Python.import_module("builtins")
-        var tg_type = mod.__getattr__("mojo_strata.TaskGroup")
+        var tg_type = mod.__getattr__("mojo_mostra.TaskGroup")
         mod.TaskGroup = tg_type
-        _ = builtins.delattr(mod, "mojo_strata.TaskGroup")
-        var ns_type = mod.__getattr__("mojo_strata.NativeStage")
+        _ = builtins.delattr(mod, "mojo_mostra.TaskGroup")
+        var ns_type = mod.__getattr__("mojo_mostra.NativeStage")
         mod.NativeStage = ns_type
-        _ = builtins.delattr(mod, "mojo_strata.NativeStage")
-        var ab_type = mod.__getattr__("mojo_strata.ArrowBuffer")
+        _ = builtins.delattr(mod, "mojo_mostra.NativeStage")
+        var ab_type = mod.__getattr__("mojo_mostra.ArrowBuffer")
         mod.ArrowBuffer = ab_type
-        _ = builtins.delattr(mod, "mojo_strata.ArrowBuffer")
+        _ = builtins.delattr(mod, "mojo_mostra.ArrowBuffer")
         return mod
     except e:
         abort(String("failed to create Python module: ", e))
 
 
 @export
-def PyInit_mojo_strata() abi("C") -> PythonObject:
-    """Initialize the CPython extension module for mojo_strata.
+def PyInit_mojo_mostra() abi("C") -> PythonObject:
+    """Initialize the CPython extension module for mojo_mostra.
 
     Returns:
         The initialized Python module object.
     """
-    return _init_mojo_strata_module()
+    return _init_mojo_mostra_module()
 
 
 struct TaskGroup(Movable, Writable):
@@ -3990,7 +4012,7 @@ struct TaskGroup(Movable, Writable):
         mut self, t: PythonObject, mode: Int
     ) raises:
         if mode == Self.Parallel.mode:
-            if case .Some(rhs_ptr) = t._try_downcast_value[TaskGroup]():
+            if case .some(rhs_ptr) = t._try_downcast_value[TaskGroup]():
                 if rhs_ptr[].mode == Self.Parallel.mode:
                     for obj in rhs_ptr[].objects:
                         self.objects.append(obj)
@@ -4047,7 +4069,7 @@ struct TaskGroup(Movable, Writable):
         if self._all_same_input_kind >= 0:
             var k = Int(self._all_same_input_kind)
             var unboxed = _unbox_for_native(msg, self._all_same_input_kind)
-            if case .Some(exc) = unboxed[1]:
+            if case .some(exc) = unboxed[1]:
                 # Preserve PEP 654 per-branch exception semantics (count errors)
                 if count == 1:
                     return _CallResult(error=exc)
@@ -4055,7 +4077,7 @@ struct TaskGroup(Movable, Writable):
                 failed.append(exc)
                 for _ in range(1, count):
                     var dup = _unbox_for_native(msg, self._all_same_input_kind)
-                    if case .Some(e2) = dup[1]:
+                    if case .some(e2) = dup[1]:
                         failed.append(e2)
                 return Self._build_exception_group(failed)
             has_kind_val[k] = True
@@ -4067,7 +4089,7 @@ struct TaskGroup(Movable, Writable):
                     var unboxed = _unbox_for_native(
                         msg, self._plan_entries[idx].input_kind
                     )
-                    if case .Some(_) = unboxed[1]:
+                    if case .some(_) = unboxed[1]:
                         # Mixed-kind partial unboxing failure: fall back to general
                         # parallel path so valid branches & per-branch errors match exactly.
                         return self._call_parallel_general(msg)
@@ -4087,7 +4109,7 @@ struct TaskGroup(Movable, Writable):
             if eval0.status != 0:
                 return _CallResult(error=_native_status_to_error(eval0.status))
             var boxed0 = _box_from_native(eval0.value)
-            if case .Some(exc) = boxed0.error:
+            if case .some(exc) = boxed0.error:
                 return _CallResult(error=exc)
             ref cpython = Python().cpython()
             var tp_ptr = cpython.PyTuple_New(1)
@@ -4151,7 +4173,7 @@ struct TaskGroup(Movable, Writable):
                 return _CallResult(error=PythonObject(from_owned=exc_ptr))
             for idx in range(count):
                 var boxed = _box_from_native(res_arr[idx].value)
-                if case .Some(exc) = boxed.error:
+                if case .some(exc) = boxed.error:
                     _ = PythonObject(from_owned=tp_ptr)
                     return _CallResult(error=exc)
                 var item = boxed.value
@@ -4209,7 +4231,7 @@ struct TaskGroup(Movable, Writable):
             return _CallResult(error=PythonObject(from_owned=exc_ptr))
         for idx in range(count):
             var boxed = _box_from_native(res_list[idx].value)
-            if case .Some(exc) = boxed.error:
+            if case .some(exc) = boxed.error:
                 _ = PythonObject(from_owned=tp_ptr)
                 return _CallResult(error=exc)
             var item = boxed.value
@@ -4253,14 +4275,14 @@ struct TaskGroup(Movable, Writable):
                 if _is_arrow_kind(entry.input_kind):
                     is_arrow_branch[idx] = True
                     var unboxed_arr = _unbox_for_arrow(msg, entry.input_kind)
-                    if case .Some(exc) = unboxed_arr[1]:
+                    if case .some(exc) = unboxed_arr[1]:
                         errors[idx] = exc
                     else:
                         arrow_inputs[idx] = unboxed_arr[0].copy()
                         has_spawned[idx] = True
                 else:
                     var unboxed = _unbox_for_native(msg, entry.input_kind)
-                    if case .Some(exc) = unboxed[1]:
+                    if case .some(exc) = unboxed[1]:
                         errors[idx] = exc
                     else:
                         native_inputs[idx] = unboxed[0]
@@ -4359,7 +4381,7 @@ struct TaskGroup(Movable, Writable):
                         var boxed_arr = _box_from_arrow(
                             arrow_results[idx].buffer.copy()
                         )
-                        if case .Some(exc) = boxed_arr.error:
+                        if case .some(exc) = boxed_arr.error:
                             errors[idx] = exc
                         else:
                             values[idx] = boxed_arr.value
@@ -4370,14 +4392,14 @@ struct TaskGroup(Movable, Writable):
                         )
                     else:
                         var boxed = _box_from_native(native_results[idx].value)
-                        if case .Some(exc) = boxed.error:
+                        if case .some(exc) = boxed.error:
                             errors[idx] = exc
                         else:
                             values[idx] = boxed.value
 
         var failed = List[PythonObject]()
         for idx in range(count):
-            if case .Some(exc) = errors[idx]:
+            if case .some(exc) = errors[idx]:
                 failed.append(exc)
 
         if len(failed) > 0:
@@ -4410,7 +4432,7 @@ struct TaskGroup(Movable, Writable):
 
         if _is_arrow_kind(entry.input_kind):
             var unboxed_arr = _unbox_for_arrow(msg, entry.input_kind)
-            if case .Some(exc) = unboxed_arr[1]:
+            if case .some(exc) = unboxed_arr[1]:
                 return _CallResult(error=exc)
             var in_buf = unboxed_arr[0].copy()
             var arr_res: _ArrowEvalResult
@@ -4430,7 +4452,7 @@ struct TaskGroup(Movable, Writable):
             return _box_from_arrow(arr_res.buffer.copy())
 
         var unboxed = _unbox_for_native(msg, entry.input_kind)
-        if case .Some(exc) = unboxed[1]:
+        if case .some(exc) = unboxed[1]:
             return _CallResult(error=exc)
         var eval_res: _NativeEvalResult
         if entry.all_short_arith:
@@ -4477,21 +4499,21 @@ struct TaskGroup(Movable, Writable):
                 var entry = self._plan_entries[e_idx]
                 if entry.kind == _ENTRY_NATIVE_CHAIN:
                     var res = self._eval_native_chain_entry(entry, iv)
-                    if case .Some(exc) = res.error:
+                    if case .some(exc) = res.error:
                         return _CallResult(error=exc)
                     iv = res.value
                 elif entry.kind == _ENTRY_NESTED_GROUP:
                     var res = _invoke_nested_group(
                         self.objects[Int(entry.obj_idx)], iv
                     )
-                    if case .Some(exc) = res.error:
+                    if case .some(exc) = res.error:
                         return _CallResult(error=exc)
                     iv = res.value
                 else:
                     var res = _invoke_py_callable(
                         self.objects[Int(entry.obj_idx)], iv
                     )
-                    if case .Some(exc) = res.error:
+                    if case .some(exc) = res.error:
                         return _CallResult(error=exc)
                     iv = res.value
             return _CallResult(iv^)
@@ -4714,7 +4736,7 @@ struct TaskGroup(Movable, Writable):
             Error if execution fails.
         """
         var res = self_ptr[]._call_result(v)
-        if case .Some(exc) = res.error:
+        if case .some(exc) = res.error:
             return _restore_python_exception(exc)
         return res.value
 

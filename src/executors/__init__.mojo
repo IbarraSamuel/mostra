@@ -1,4 +1,4 @@
-"""Pluggable execution strategies for Strata pipelines.
+"""Pluggable execution strategies for Mostra pipelines.
 
 Provides the `Executor` trait and concrete execution policies that control
 concurrency and observability without changing pipeline definitions:

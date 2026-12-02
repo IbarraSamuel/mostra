@@ -5,14 +5,14 @@
 from std.testing import TestSuite, assert_equal, assert_true
 from std.time import sleep
 
-from strata.executors import (
+from mostra.executors import (
     AsyncRTExecutor,
     BoundedExecutor,
     SequentialExecutor,
     TracingExecutor,
 )
-from strata.pipeline import Fn, owned, run_with
-from strata.pipeline.compt import F
+from mostra.pipeline import Fn, owned, run_with
+from mostra.pipeline.compt import F
 
 
 def _add_one(x: Int) -> Int:

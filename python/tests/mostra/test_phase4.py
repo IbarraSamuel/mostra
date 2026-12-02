@@ -7,8 +7,7 @@ import time
 from typing import TYPE_CHECKING, Any, cast
 
 import pytest
-
-from strata import (
+from mostra import (
     SequentialExecutor,
     TracingExecutor,
     arun,
@@ -19,7 +18,7 @@ from strata import (
     group,
     is_gil_enabled,
     map_task,
-    mojo_strata,
+    mojo_mostra,
     native_cpu_work,
     native_float_linear,
     native_float_poly,
@@ -104,7 +103,7 @@ def test_hybrid_parallel_and_native_chains() -> None:
 
 
 def test_native_capsule_protocol_and_errors() -> None:
-    cap = mojo_strata.make_int_linear_capsule(5, 7)
+    cap = mojo_mostra.make_int_linear_capsule(5, 7)
     wrapped = native_stage(cap, name="ext_linear")
     expected_direct = 27
     assert wrapped.name == "ext_linear"
@@ -117,13 +116,13 @@ def test_native_capsule_protocol_and_errors() -> None:
             self.bias = bias
 
         def as_native_capsule(self) -> object:
-            return mojo_strata.make_int_linear_capsule(self.scale, self.bias)
+            return mojo_mostra.make_int_linear_capsule(self.scale, self.bias)
 
     provided = native_stage(CustomProvider(10, -2), name="provided_stage")
     pipe = wrapped & provided
     assert pipe(3) == (22, 28)
 
-    with pytest.raises(TypeError, match=r"strata\.native_stage\.v1"):
+    with pytest.raises(TypeError, match=r"mostra\.native_stage\.v1"):
         native_stage(object())
 
     with pytest.raises(TypeError, match="expected an int"):

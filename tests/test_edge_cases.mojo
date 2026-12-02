@@ -1,32 +1,32 @@
-"""Comprehensive edge-case tests across all Strata v2 Mojo modules."""
+"""Comprehensive edge-case tests across all Mostra v2 Mojo modules."""
 
 from std.atomic import Atomic
 from std.testing import TestSuite, assert_equal, assert_raises, assert_true
 from std.time import monotonic, sleep
 from std.utils.numerics import inf, nan
 
-from strata import pipeline, stateful
-from strata.executors import (
+from mostra import pipeline, stateful
+from mostra.executors import (
     AsyncRTExecutor,
     BoundedExecutor,
     Executor,
     SequentialExecutor,
     TracingExecutor,
 )
-from strata.pipeline import Fn, group, owned, owned_group, run_with
-from strata.pipeline.async_fn import AF
-from strata.pipeline.combinators import (
+from mostra.pipeline import Fn, group, owned, owned_group, run_with
+from mostra.pipeline.async_fn import AF
+from mostra.pipeline.combinators import (
     OutputSink,
     map_stage,
     spread,
     stream_map,
     zip_stages,
 )
-from strata.pipeline.compt import F, GraphBuilder, Id, Spread2, Spread3, Spread4
-from strata.pipeline.compt import group as ct_group
-from strata.pipeline.fallible import ComposableFallibleStage, RaisingFn
-from strata.pipeline.resilience import fallback, recover, retry, timeout
-from strata.stateful import async_stage
+from mostra.pipeline.compt import F, GraphBuilder, Id, Spread2, Spread3, Spread4
+from mostra.pipeline.compt import group as ct_group
+from mostra.pipeline.fallible import ComposableFallibleStage, RaisingFn
+from mostra.pipeline.resilience import fallback, recover, retry, timeout
+from mostra.stateful import async_stage
 
 
 # ===----------------------------------------------------------------------=== #
@@ -437,7 +437,7 @@ def test_compt_complex_metadata_and_diagrams() raises:
     assert_true("_sum_right_group" in mmd)
 
     var dot = complex_graph.to_dot()
-    assert_true(dot.startswith("digraph Strata {"))
+    assert_true(dot.startswith("digraph Mostra {"))
     assert_true("subgraph cluster_0" in dot)
     assert_true("->" in dot)
     assert_true(dot.endswith("}"))
@@ -1106,11 +1106,11 @@ def test_c5_timeout_fptosi_and_retry_nonfinite_guards() raises:
 
     # Huge finite, +inf, -inf, NaN must never trigger fptosi poison UB
     var t_huge = timeout(slow, timeout_secs=1e20)
-    assert_equal(t_huge.timeout_ns, Int.MAX)
+    assert_equal(t_huge.timeout_ns, Int.max)
     assert_equal(t_huge(41), 42)
 
     var t_pos_inf = timeout(slow, timeout_secs=inf[.float64]())
-    assert_equal(t_pos_inf.timeout_ns, Int.MAX)
+    assert_equal(t_pos_inf.timeout_ns, Int.max)
     assert_equal(t_pos_inf(9), 10)
 
     var t_neg_inf = timeout(slow, timeout_secs=-inf[.float64]())

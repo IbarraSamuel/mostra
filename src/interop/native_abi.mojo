@@ -1,8 +1,8 @@
-"""Public Mojo C-ABI helpers for exporting GIL-free scalar and Arrow stages to Python Strata.
+"""Public Mojo C-ABI helpers for exporting GIL-free scalar and Arrow stages to Python Mostra.
 
 External Mojo extension modules can import this module to wrap pure-Mojo CPU or
-GPU functions into `strata.native_stage.v1` `PyCapsule` objects that
-`mojo_strata` executes completely GIL-free inside hybrid Python/Mojo pipelines.
+GPU functions into `mostra.native_stage.v1` `PyCapsule` objects that
+`mojo_mostra` executes completely GIL-free inside hybrid Python/Mojo pipelines.
 """
 
 from std.memory import OpaquePointer
@@ -11,8 +11,8 @@ from std.python import Python, PythonObject
 from std.python._cpython import PyObjectPtr
 
 
-comptime NATIVE_STAGE_CAPSULE_NAME = StaticString("strata.native_stage.v1")
-"""PyCapsule name identifying a Strata v1 native stage descriptor."""
+comptime NATIVE_STAGE_CAPSULE_NAME = StaticString("mostra.native_stage.v1")
+"""PyCapsule name identifying a Mostra v1 native stage descriptor."""
 
 comptime ARROW_SCHEMA_CAPSULE_NAME = StaticString("arrow_schema")
 """Standard Apache Arrow C Data Interface PyCapsule name for `ArrowSchema`."""
@@ -223,7 +223,7 @@ struct NativeValue(Copyable, Defaultable, Movable, TrivialRegisterPassable):
 
 @fieldwise_init
 struct NativeStageDescriptor(Copyable, Defaultable, Movable):
-    """C-ABI descriptor layout stored inside a `strata.native_stage.v1` PyCapsule."""
+    """C-ABI descriptor layout stored inside a `mostra.native_stage.v1` PyCapsule."""
 
     var kind: Int32
     """ABI kind (`NATIVE_KIND_INT64`, `NATIVE_KIND_FLOAT64`, `NATIVE_KIND_VALUE`, `NATIVE_KIND_ARROW_FLOAT64`, or `NATIVE_KIND_ARROW_INT64`)."""
@@ -254,7 +254,10 @@ def _restore_raised_exception(exc_ptr: PyObjectPtr):
         set_exc(exc_ptr)
     elif Bool(exc_ptr):
         var exc_type = cpython.PyObject_Type(exc_ptr)
-        cpython.PyErr_Restore(exc_type, exc_ptr, PyObjectPtr())
+        var restore_fn = cpython.lib.borrow().get_function[
+            def(PyObjectPtr, PyObjectPtr, PyObjectPtr) thin abi("C") -> None
+        ]("PyErr_Restore")
+        restore_fn(exc_type, exc_ptr, PyObjectPtr())
     else:
         cpython.PyErr_Clear()
 
@@ -267,8 +270,8 @@ def _destroy_descriptor_capsule(capsule: PyObjectPtr) abi("C"):
             capsule, String(NATIVE_STAGE_CAPSULE_NAME)
         )
         var desc_ptr = raw_ptr.unsafe_bitcast[NativeStageDescriptor]()
-        if case .Some(deleter) = desc_ptr[].ctx_deleter:
-            if case .Some(raw_ctx) = desc_ptr[].ctx:
+        if case .some(deleter) = desc_ptr[].ctx_deleter:
+            if case .some(raw_ctx) = desc_ptr[].ctx:
                 deleter(raw_ctx)
         dealloc(
             ThinAllocation(unsafe_owned_ptr=desc_ptr).unsafe_with_layout(
@@ -309,7 +312,7 @@ def export_int_stage_capsule(
     ctx: Optional[OpaquePointer[MutUntrackedOrigin]] = None,
     ctx_deleter: Optional[NativeCtxDeleter] = None,
 ) raises -> PythonObject:
-    """Export a pure-Mojo `Int64 -> Int64` function as a `strata.native_stage.v1` PyCapsule.
+    """Export a pure-Mojo `Int64 -> Int64` function as a `mostra.native_stage.v1` PyCapsule.
 
     Args:
         func: C-ABI function pointer taking `(Int64, ctx)` and returning `Int64`.
@@ -317,7 +320,7 @@ def export_int_stage_capsule(
         ctx_deleter: Optional C-ABI destructor called with `ctx` on capsule teardown.
 
     Returns:
-        A CPython `PyCapsule` runnable GIL-free in Python Strata graphs.
+        A CPython `PyCapsule` runnable GIL-free in Python Mostra graphs.
 
     Raises:
         Error if capsule creation fails.
@@ -336,7 +339,7 @@ def export_float_stage_capsule(
     ctx: Optional[OpaquePointer[MutUntrackedOrigin]] = None,
     ctx_deleter: Optional[NativeCtxDeleter] = None,
 ) raises -> PythonObject:
-    """Export a pure-Mojo `Float64 -> Float64` function as a `strata.native_stage.v1` PyCapsule.
+    """Export a pure-Mojo `Float64 -> Float64` function as a `mostra.native_stage.v1` PyCapsule.
 
     Args:
         func: C-ABI function pointer taking `(Float64, ctx)` and returning `Float64`.
@@ -344,7 +347,7 @@ def export_float_stage_capsule(
         ctx_deleter: Optional C-ABI destructor called with `ctx` on capsule teardown.
 
     Returns:
-        A CPython `PyCapsule` runnable GIL-free in Python Strata graphs.
+        A CPython `PyCapsule` runnable GIL-free in Python Mostra graphs.
 
     Raises:
         Error if capsule creation fails.
@@ -365,7 +368,7 @@ def export_value_stage_capsule(
     ctx: Optional[OpaquePointer[MutUntrackedOrigin]] = None,
     ctx_deleter: Optional[NativeCtxDeleter] = None,
 ) raises -> PythonObject:
-    """Export a general `NativeValue -> NativeValue` function as a `strata.native_stage.v1` PyCapsule.
+    """Export a general `NativeValue -> NativeValue` function as a `mostra.native_stage.v1` PyCapsule.
 
     Args:
         func: C-ABI function pointer writing output `NativeValue` and returning status `0` on success.
@@ -373,7 +376,7 @@ def export_value_stage_capsule(
         ctx_deleter: Optional C-ABI destructor called with `ctx` on capsule teardown.
 
     Returns:
-        A CPython `PyCapsule` runnable GIL-free in Python Strata graphs.
+        A CPython `PyCapsule` runnable GIL-free in Python Mostra graphs.
 
     Raises:
         Error if capsule creation fails.
@@ -392,7 +395,7 @@ def export_arrow_float_stage_capsule(
     ctx: Optional[OpaquePointer[MutUntrackedOrigin]] = None,
     ctx_deleter: Optional[NativeCtxDeleter] = None,
 ) raises -> PythonObject:
-    """Export a columnar Arrow `Float64` buffer kernel as a `strata.native_stage.v1` PyCapsule.
+    """Export a columnar Arrow `Float64` buffer kernel as a `mostra.native_stage.v1` PyCapsule.
 
     The callback receives `(in_ptr, out_ptr, length, ctx)` with the Python GIL
     released and writes `length` elements into `out_ptr`, returning `0` on
@@ -404,7 +407,7 @@ def export_arrow_float_stage_capsule(
         ctx_deleter: Optional C-ABI destructor called with `ctx` on capsule teardown.
 
     Returns:
-        A CPython `PyCapsule` runnable GIL-free on Arrow-like data in Python Strata graphs.
+        A CPython `PyCapsule` runnable GIL-free on Arrow-like data in Python Mostra graphs.
 
     Raises:
         Error if capsule creation fails.
@@ -425,7 +428,7 @@ def export_arrow_int_stage_capsule(
     ctx: Optional[OpaquePointer[MutUntrackedOrigin]] = None,
     ctx_deleter: Optional[NativeCtxDeleter] = None,
 ) raises -> PythonObject:
-    """Export a columnar Arrow `Int64` buffer kernel as a `strata.native_stage.v1` PyCapsule.
+    """Export a columnar Arrow `Int64` buffer kernel as a `mostra.native_stage.v1` PyCapsule.
 
     The callback receives `(in_ptr, out_ptr, length, ctx)` with the Python GIL
     released and writes `length` elements into `out_ptr`, returning `0` on
@@ -437,7 +440,7 @@ def export_arrow_int_stage_capsule(
         ctx_deleter: Optional C-ABI destructor called with `ctx` on capsule teardown.
 
     Returns:
-        A CPython `PyCapsule` runnable GIL-free on Arrow-like data in Python Strata graphs.
+        A CPython `PyCapsule` runnable GIL-free on Arrow-like data in Python Mostra graphs.
 
     Raises:
         Error if capsule creation fails.

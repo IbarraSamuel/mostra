@@ -5,7 +5,7 @@ from std.testing import TestSuite, assert_equal
 from layout import ImmTileTensor, MutTileTensor, TileTensor, row_major
 from max.gpu import global_idx
 from max.gpu.host import DeviceBuffer, DeviceContext
-from strata.pipeline.fallible import ComposableFallibleStage
+from mostra.pipeline.fallible import ComposableFallibleStage
 
 comptime _GPU_N = 8
 comptime _gpu_layout = row_major[_GPU_N]()

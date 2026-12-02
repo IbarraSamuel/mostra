@@ -1,6 +1,6 @@
 # Dataflow & Resilience Combinators Guide
 
-Strata v2 ships a rich library of composable dataflow and fault-tolerance combinators in both **Mojo** (`strata.pipeline.combinators`, `strata.pipeline.resilience`, and `strata.pipeline.compt`) and **Python** (`strata`). Every combinator conforms to `ComposableStage` / `ComposableFallibleStage` (Mojo) or `Combinable` (Python), so it plugs seamlessly into `|` and `&`.
+Mostra v2 ships a rich library of composable dataflow and fault-tolerance combinators in both **Mojo** (`mostra.pipeline.combinators`, `mostra.pipeline.resilience`, and `mostra.pipeline.compt`) and **Python** (`mostra`). Every combinator conforms to `ComposableStage` / `ComposableFallibleStage` (Mojo) or `Combinable` (Python), so it plugs seamlessly into `|` and `&`.
 
 ---
 
@@ -30,8 +30,8 @@ Passes its input through unchanged. Especially useful inside `&` fan-outs when y
 
 **Mojo:**
 ```mojo
-from strata.pipeline import Fn
-from strata.pipeline.combinators import identity
+from mostra.pipeline import Fn
+from mostra.pipeline.combinators import identity
 
 def double_val(x: Int) -> Int: return x * 2
 
@@ -44,7 +44,7 @@ def main():
 
 **Python:**
 ```python
-from strata import identity, task
+from mostra import identity, task
 
 @task
 def double(x: int) -> int:
@@ -62,8 +62,8 @@ Extracts element `index` from a tuple produced by `&` or `zip_tasks`/`zip_stages
 
 **Mojo:**
 ```mojo
-from strata.pipeline import Fn
-from strata.pipeline.combinators import select
+from mostra.pipeline import Fn
+from mostra.pipeline.combinators import select
 
 def inc(x: Int) -> Int: return x + 1
 def to_str(x: Int) -> String: return String("v=", x)
@@ -78,7 +78,7 @@ def main():
 
 **Python:**
 ```python
-from strata import select, task
+from mostra import select, task
 
 @task
 def inc(x: int) -> int:
@@ -100,8 +100,8 @@ Unpacks a tuple emitted by `&` or `zip_*` into positional arguments of a multi-a
 
 **Mojo (runtime & compile-time):**
 ```mojo
-from strata.pipeline import Fn
-from strata.pipeline.combinators import spread
+from mostra.pipeline import Fn
+from mostra.pipeline.combinators import spread
 
 def a(x: Int) -> Int: return x + 1
 def b(x: Int) -> Int: return x * 2
@@ -117,11 +117,11 @@ def main():
     print(pipe(4))  # 5 + 8 + 12 = 25
 ```
 
-> **Compile-time variant:** `strata.pipeline.compt` provides zero-sized `Spread2[fn]`, `Spread3[fn]`, and `Spread4[fn]` compatible with `comptime_run` and `to_mermaid()`.
+> **Compile-time variant:** `mostra.pipeline.compt` provides zero-sized `Spread2[fn]`, `Spread3[fn]`, and `Spread4[fn]` compatible with `comptime_run` and `to_mermaid()`.
 
 **Python:**
 ```python
-from strata import spread, task
+from mostra import spread, task
 
 @task
 def double(x: int) -> int:
@@ -147,8 +147,8 @@ Whereas `&` broadcasts the **same** input `I` to all branches (`I -> (O1, O2)`),
 
 **Mojo:**
 ```mojo
-from strata.pipeline import Fn
-from strata.pipeline.combinators import zip_stages
+from mostra.pipeline import Fn
+from mostra.pipeline.combinators import zip_stages
 
 def square(x: Int) -> Int: return x * x
 def shout(s: String) -> String: return s + "!"
@@ -162,7 +162,7 @@ def main():
 
 **Python:**
 ```python
-from strata import task, zip_tasks
+from mostra import task, zip_tasks
 
 @task
 def square(x: int) -> int:
@@ -184,8 +184,8 @@ Lifts a stage `I -> O` into a composable `List[I] -> List[O]` (`Sequence[I] -> l
 
 **Mojo:**
 ```mojo
-from strata.pipeline import Fn
-from strata.pipeline.combinators import map_stage
+from mostra.pipeline import Fn
+from mostra.pipeline.combinators import map_stage
 
 def triple(x: Int) -> Int: return x * 3
 
@@ -198,7 +198,7 @@ def main():
 
 **Python:**
 ```python
-from strata import map_task, task
+from mostra import map_task, task
 
 @task
 def triple(x: int) -> int:
@@ -213,8 +213,8 @@ assert mapped([1, 2, 3, 4, 5, 6]) == [3, 6, 9, 12, 15, 18]
 When processing large batches in Mojo where buffering all outputs in one `List[O]` is undesirable, `stream_map` executes windows of at most `max_in_flight` concurrent tasks and delivers completed outputs in input order to an `OutputSink`:
 
 ```mojo
-from strata.pipeline import Fn
-from strata.pipeline.combinators import OutputSink, stream_map
+from mostra.pipeline import Fn
+from mostra.pipeline.combinators import OutputSink, stream_map
 
 def double_val(x: Int) -> Int: return x * 2
 
@@ -246,8 +246,8 @@ Evaluates a predicate on the input and routes execution to `on_true` or `on_fals
 
 **Mojo:**
 ```mojo
-from strata.pipeline import Fn
-from strata.pipeline.combinators import branch
+from mostra.pipeline import Fn
+from mostra.pipeline.combinators import branch
 
 def is_even(x: Int) -> Bool: return x % 2 == 0
 def halve(x: Int) -> Int: return x // 2
@@ -262,7 +262,7 @@ def main():
 
 **Python:**
 ```python
-from strata import branch, task
+from mostra import branch, task
 
 @task
 def halve(x: int) -> int:
@@ -285,10 +285,10 @@ assert collatz(7) == 22
 
 Retries a failing stage up to `max_attempts` with optional exponential backoff.
 
-**Mojo (`strata.pipeline.resilience`):**
+**Mojo (`mostra.pipeline.resilience`):**
 ```mojo
-from strata.pipeline.fallible import RaisingFn
-from strata.pipeline.resilience import retry
+from mostra.pipeline.fallible import RaisingFn
+from mostra.pipeline.resilience import retry
 
 def flaky_parse(s: String) raises -> Int:
     return Int(s)
@@ -299,9 +299,9 @@ def main() raises:
     print(safe("42"))
 ```
 
-**Python (`strata`):**
+**Python (`mostra`):**
 ```python
-from strata import retry, task
+from mostra import retry, task
 
 @task
 def call_api(url: str) -> str:
@@ -324,8 +324,8 @@ Attempts `primary`; if it raises (a matching exception in Python, or any `Error`
 
 **Mojo:**
 ```mojo
-from strata.pipeline.fallible import RaisingFn
-from strata.pipeline.resilience import fallback
+from mostra.pipeline.fallible import RaisingFn
+from mostra.pipeline.resilience import fallback
 
 def primary_parse(s: String) raises -> Int: return Int(s)
 def default_zero(s: String) raises -> Int: return 0
@@ -339,7 +339,7 @@ def main() raises:
 
 **Python:**
 ```python
-from strata import fallback, task
+from mostra import fallback, task
 
 @task
 def parse_strict(s: str) -> int:
@@ -359,13 +359,13 @@ assert safe_parse("abc") == 0
 
 Guards a stage against exceeding a wall-clock deadline.
 
-- **Mojo (`strata.pipeline.resilience.timeout`)**: Cooperative post-execution check — measures elapsed monotonic nanoseconds around `inner(arg)` and raises `Error` if `elapsed_ns > timeout_ns`. (Mojo's `TaskGroup` does not preemptively kill running tasks.)
-- **Python (`strata.timeout`)**: Enforces a wall-clock `TimeoutError` using a lazily-initialized isolated daemon `ThreadPoolExecutor` in sync mode (avoiding per-call thread creation and preventing deadlocks with `stream`/`map` pools), or `asyncio.wait_for` inside `arun(...)`.
+- **Mojo (`mostra.pipeline.resilience.timeout`)**: Cooperative post-execution check — measures elapsed monotonic nanoseconds around `inner(arg)` and raises `Error` if `elapsed_ns > timeout_ns`. (Mojo's `TaskGroup` does not preemptively kill running tasks.)
+- **Python (`mostra.timeout`)**: Enforces a wall-clock `TimeoutError` using a lazily-initialized isolated daemon `ThreadPoolExecutor` in sync mode (avoiding per-call thread creation and preventing deadlocks with `stream`/`map` pools), or `asyncio.wait_for` inside `arun(...)`.
 
 **Mojo:**
 ```mojo
-from strata.pipeline.fallible import RaisingFn
-from strata.pipeline.resilience import timeout
+from mostra.pipeline.fallible import RaisingFn
+from mostra.pipeline.resilience import timeout
 
 def work(x: Int) raises -> Int: return x * 2
 
@@ -377,7 +377,7 @@ def main() raises:
 
 **Python:**
 ```python
-from strata import task, timeout
+from mostra import task, timeout
 
 @task
 def slow_query(key: str) -> str:
@@ -390,12 +390,12 @@ guarded = timeout(slow_query, seconds=1.5)
 
 ### Recover (`recover` / `Recover` — Mojo Only)
 
-Bridges any `FallibleStage` (`strata.pipeline.fallible` / `strata.pipeline.resilience`) into an infallible `ComposableStage` (`strata.pipeline`), allowing fallible sub-pipelines to compose directly with non-raising stages via `|` and `&`.
+Bridges any `FallibleStage` (`mostra.pipeline.fallible` / `mostra.pipeline.resilience`) into an infallible `ComposableStage` (`mostra.pipeline`), allowing fallible sub-pipelines to compose directly with non-raising stages via `|` and `&`.
 
 ```mojo
-from strata.pipeline import Fn
-from strata.pipeline.fallible import RaisingFn
-from strata.pipeline.resilience import recover, retry
+from mostra.pipeline import Fn
+from mostra.pipeline.fallible import RaisingFn
+from mostra.pipeline.resilience import recover, retry
 
 def parse_int(s: String) raises -> Int:
     return Int(s)

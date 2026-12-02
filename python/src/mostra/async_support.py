@@ -9,8 +9,8 @@ import threading
 from concurrent.futures import ThreadPoolExecutor
 from typing import TYPE_CHECKING, Any, cast, override
 
-from strata import mojo_strata
-from strata.combinators import (
+from mostra import mojo_mostra
+from mostra.combinators import (
     _MAX_RETRY_DELAY,
     BranchTask,
     FallbackTask,
@@ -20,7 +20,7 @@ from strata.combinators import (
     ZipTask,
     _validate_zip_input,
 )
-from strata.graph import (
+from mostra.graph import (
     Combinable,
     GroupedTask,
     GroupMode,
@@ -54,7 +54,7 @@ def _get_async_fallback_pool() -> ThreadPoolExecutor:
                 workers = min(32, max(4, (os.cpu_count() or 1) * 2))
                 pool = ThreadPoolExecutor(
                     max_workers=workers,
-                    thread_name_prefix="strata-async-sync",
+                    thread_name_prefix="mostra-async-sync",
                 )
                 _async_fallback_pool = pool
                 atexit.register(_shutdown_async_fallback_pool)
@@ -121,11 +121,11 @@ def async_task[I, O](
     return AsyncTask(f)
 
 
-def _unwrap_group(obj: object) -> mojo_strata.TaskGroup[Any, Any] | None:
+def _unwrap_group(obj: object) -> mojo_mostra.TaskGroup[Any, Any] | None:
     if isinstance(obj, _BaseTaskGroup):
-        return cast("mojo_strata.TaskGroup[Any, Any]", obj.inner)
-    if isinstance(obj, mojo_strata.TaskGroup):
-        return cast("mojo_strata.TaskGroup[Any, Any]", obj)
+        return cast("mojo_mostra.TaskGroup[Any, Any]", obj.inner)
+    if isinstance(obj, mojo_mostra.TaskGroup):
+        return cast("mojo_mostra.TaskGroup[Any, Any]", obj)
     return None
 
 
@@ -168,7 +168,7 @@ async def _gather_parallel(
 
 
 async def _arun_group(
-    tg: mojo_strata.TaskGroup[Any, Any],
+    tg: mojo_mostra.TaskGroup[Any, Any],
     msg: object,
 ) -> object:
     if not _contains_async_task(tg):
@@ -276,7 +276,7 @@ async def _arun_node(obj: object, msg: object) -> object:
 
 
 async def arun[I, O](stage: Any, msg: I) -> O:  # ruff: ignore[any-type]
-    """Execute any Strata task, combinator, or pipeline natively on asyncio.
+    """Execute any Mostra task, combinator, or pipeline natively on asyncio.
 
     `AsyncTask` branches await cooperatively on the active event loop, while
     synchronous Python tasks and GIL-free `NativeTask` stages execute off the
@@ -287,7 +287,7 @@ async def arun[I, O](stage: Any, msg: I) -> O:  # ruff: ignore[any-type]
     Parameters
     ----------
     stage : Any
-        Composable Strata task, combinator, or pipeline group.
+        Composable Mostra task, combinator, or pipeline group.
     msg : I
         Input value.
 

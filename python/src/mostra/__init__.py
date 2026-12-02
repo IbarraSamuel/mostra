@@ -1,6 +1,6 @@
 """Parallel Executor Written in Mojo."""
 
-from . import mojo_strata
+from . import mojo_mostra
 from .async_support import AsyncTask, arun, async_task
 from .combinators import (
     BranchTask,
@@ -109,7 +109,7 @@ __all__ = [
     "is_gil_enabled",
     "map_stage",
     "map_task",
-    "mojo_strata",
+    "mojo_mostra",
     "native_arrow_float_linear",
     "native_arrow_float_poly",
     "native_arrow_int_linear",

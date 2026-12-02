@@ -1,6 +1,6 @@
-# Strata (Python)
+# Mostra (Python)
 
-Composable pipeline and parallel task-graph library for Python, backed by Mojo's multithreaded runtime (`mojo_strata.so`).
+Composable pipeline and parallel task-graph library for Python, backed by Mojo's multithreaded runtime (`mojo_mostra.so`).
 
 - **`a | b` (Pipe / Sequence)**: Passes the output of `a` into `b`.
 - **`a & b` (Parallel Fan-Out)**: Runs `a` and `b` concurrently on the same input and returns a flat tuple `(out_a, out_b)`.
@@ -8,7 +8,7 @@ Composable pipeline and parallel task-graph library for Python, backed by Mojo's
 
 ## Installation
 
-By default, Strata only depends on **`mojo-compiler`**. You can optionally install the **`[mojo]`** extra (full Mojo toolchain including `mojo format`, debugger, and LSP) or the **`[max]`** extra (MAX GPU runtime for GPU-accelerated stages):
+By default, Mostra only depends on **`mojo-compiler`**. You can optionally install the **`[mojo]`** extra (full Mojo toolchain including `mojo format`, debugger, and LSP) or the **`[max]`** extra (MAX GPU runtime for GPU-accelerated stages):
 
 ```bash
 # Minimal (only mojo-compiler):
@@ -21,22 +21,22 @@ python -m pip install ".[mojo]"
 python -m pip install ".[max]"
 
 # Or from Git with uv:
-uv add "strata @ git+https://github.com/IbarraSamuel/strata.git"
-uv add "strata[max] @ git+https://github.com/IbarraSamuel/strata.git"
+uv add "mostra @ git+https://github.com/IbarraSamuel/mostra.git"
+uv add "mostra[max] @ git+https://github.com/IbarraSamuel/mostra.git"
 ```
 
-Installing compiles `mojo_strata.so` automatically using `mojo-compiler` as a build dependency (and automatically enables MAX GPU kernel dispatch when `max` is installed in the environment; Linux requires glibc 2.34+).
+Installing compiles `mojo_mostra.so` automatically using `mojo-compiler` as a build dependency (and automatically enables MAX GPU kernel dispatch when `max` is installed in the environment; Linux requires glibc 2.34+).
 
 For local development (from the repository root):
 
 ```bash
 # Minimal (mojo-compiler only):
 uv sync --no-install-project --group dev --group test
-uv run --no-build-isolation --reinstall-package strata --group dev --group test pytest
+uv run --no-build-isolation --reinstall-package mostra --group dev --group test pytest
 
 # Or with MAX GPU support enabled:
 uv sync --no-install-project --extra max --group dev --group test
-uv run --no-build-isolation --reinstall-package strata --extra max --group dev --group test pytest
+uv run --no-build-isolation --reinstall-package mostra --extra max --group dev --group test pytest
 
 uv run --group dev ruff check python/src python/tests
 uv run --group dev ty check python/src python/tests
@@ -49,7 +49,7 @@ uv run --group dev ty check python/src python/tests
 ### 1. Tasks, Operators & Immutability
 
 ```python
-from strata import Combinable, group, spread, task
+from mostra import Combinable, group, spread, task
 
 @task
 def parse_int(text: str) -> int:
@@ -78,7 +78,7 @@ nested = group(double & add_ten) & group(double & add_ten)  # ((10, 15), (10, 15
 ### 2. Combinators & Fault Tolerance
 
 ```python
-from strata import (
+from mostra import (
     branch,
     fallback,
     identity,
@@ -113,7 +113,7 @@ assert safe(10) == 11
 Mix Python tasks with GIL-free Mojo scalar and Arrow columnar stages (including GPU-accelerated stages that accept and return Arrow-compatible `ArrowArray` objects implementing `__arrow_c_array__()`):
 
 ```python
-from strata import (
+from mostra import (
     ArrowArray,
     gpu_arrow_float_linear,
     gpu_arrow_float_poly,
@@ -147,7 +147,7 @@ print(col_out.to_list())  # [34.0, 86.0, 162.0, 262.0]
 
 ```python
 import asyncio
-from strata import async_task
+from mostra import async_task
 
 @async_task
 async def fetch_a(x: int) -> int:
@@ -171,7 +171,7 @@ for item in pipeline.stream(["1", "2", "3", "4"], max_in_flight=4, ordered=False
 ### 5. Introspection, Diagrams & Tracing
 
 ```python
-from strata import SequentialExecutor, TracingExecutor
+from mostra import SequentialExecutor, TracingExecutor
 
 print(pipeline.stats())        # GraphStats(stage_count=4, max_parallel_width=2, critical_depth=3)
 print(pipeline.to_mermaid())   # Mermaid flowchart

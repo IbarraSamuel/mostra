@@ -1,1 +1,1 @@
-"""Internal runtime helpers for Strata."""
+"""Internal runtime helpers for Mostra."""

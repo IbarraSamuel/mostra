@@ -118,7 +118,7 @@ struct GraphBuilder(Movable):
         self.indent = 1
         self.lines = List[String]()
         if is_dot:
-            self.lines.append("digraph Strata {")
+            self.lines.append("digraph Mostra {")
             self.lines.append("  rankdir=LR;")
         else:
             self.lines.append("flowchart LR")
@@ -296,7 +296,7 @@ trait FnTrait:
         """Render this compile-time pipeline topology as Graphviz DOT.
 
         Returns:
-            Graphviz `digraph Strata` string.
+            Graphviz `digraph Mostra` string.
         """
         var b = GraphBuilder(is_dot=True)
         _ = Self._emit_graph(b, List[Int]())
@@ -768,7 +768,7 @@ Parameters:
 comptime Unit[Func: def() thin] = Function[_call_unit[Func]]()
 """Shorthand alias to wrap a zero-argument void function as a compile-time stage.
 
-Replaces legacy `strata.void.type` with the unified `|` / `&` pipeline algebra.
+Replaces legacy `mostra.void.type` with the unified `|` / `&` pipeline algebra.
 
 Parameters:
     Func: Zero-argument thin function to wrap.

@@ -1,4 +1,4 @@
-"""GIL-free native Mojo scalar, Arrow columnar, and GPU stages for Python Strata."""
+"""GIL-free native Mojo scalar, Arrow columnar, and GPU stages for Python Mostra."""
 
 from __future__ import annotations
 
@@ -17,8 +17,8 @@ from typing import (
     runtime_checkable,
 )
 
-from strata import mojo_strata
-from strata.graph import Combinable, Task
+from mostra import mojo_mostra
+from mostra.graph import Combinable, Task
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Iterator, Sequence
@@ -29,10 +29,10 @@ _REPR_HEAD_COUNT = 6
 
 @runtime_checkable
 class NativeCapsuleProvider(Protocol):
-    """Protocol for objects exposing a `strata.native_stage.v1` PyCapsule."""
+    """Protocol for objects exposing a `mostra.native_stage.v1` PyCapsule."""
 
     def as_native_capsule(self) -> object:
-        """Return a `strata.native_stage.v1` PyCapsule for GIL-free execution."""
+        """Return a `mostra.native_stage.v1` PyCapsule for GIL-free execution."""
         ...
 
 
@@ -56,12 +56,12 @@ class ArrowArray[T: (float, int)]:
     Python sequence with zero external dependencies.
     """
 
-    _buffer: mojo_strata.ArrowBuffer
+    _buffer: mojo_mostra.ArrowBuffer
 
     def __init__(
         self,
         values: ArrowArray[Any]
-        | mojo_strata.ArrowBuffer
+        | mojo_mostra.ArrowBuffer
         | ArrowCArrayProvider
         | Iterable[float | int]
         | object,
@@ -71,26 +71,26 @@ class ArrowArray[T: (float, int)]:
         if isinstance(values, ArrowArray) and dtype in {"auto", values.dtype}:
             self._buffer = values.raw_buffer
             return
-        if isinstance(values, mojo_strata.ArrowBuffer) and dtype in {
+        if isinstance(values, mojo_mostra.ArrowBuffer) and dtype in {
             "auto",
             values.get_dtype(),
         }:
             self._buffer = values
             return
-        self._buffer = mojo_strata.ArrowBuffer.from_py(values, dtype)
+        self._buffer = mojo_mostra.ArrowBuffer.from_py(values, dtype)
 
     @property
-    def raw_buffer(self) -> mojo_strata.ArrowBuffer:
-        """Underlying native `mojo_strata.ArrowBuffer`."""
+    def raw_buffer(self) -> mojo_mostra.ArrowBuffer:
+        """Underlying native `mojo_mostra.ArrowBuffer`."""
         return self._buffer
 
     @classmethod
-    def from_raw_buffer(cls, buf: mojo_strata.ArrowBuffer) -> ArrowArray[Any]:
-        """Wrap an existing `mojo_strata.ArrowBuffer` in an `ArrowArray`.
+    def from_raw_buffer(cls, buf: mojo_mostra.ArrowBuffer) -> ArrowArray[Any]:
+        """Wrap an existing `mojo_mostra.ArrowBuffer` in an `ArrowArray`.
 
         Parameters
         ----------
-        buf : mojo_strata.ArrowBuffer
+        buf : mojo_mostra.ArrowBuffer
             Native Mojo Arrow buffer.
 
         Returns
@@ -115,7 +115,7 @@ class ArrowArray[T: (float, int)]:
         ----------
         obj : ArrowCArrayProvider | ArrowArray | object
             Object implementing `__arrow_c_array__()` (e.g. `pyarrow.Array`,
-            `polars.Series`, or `strata.ArrowArray`).
+            `polars.Series`, or `mostra.ArrowArray`).
         dtype : {"float64", "int64", "auto"}, optional
             Target dtype or `"auto"` to preserve the source Arrow format.
 
@@ -129,7 +129,7 @@ class ArrowArray[T: (float, int)]:
         TypeError
             If `obj` does not implement `__arrow_c_array__()`.
         """
-        if not isinstance(obj, (ArrowArray, mojo_strata.ArrowBuffer)) and not hasattr(
+        if not isinstance(obj, (ArrowArray, mojo_mostra.ArrowBuffer)) and not hasattr(
             obj, "__arrow_c_array__"
         ):
             msg = "from_arrow() requires an object implementing __arrow_c_array__()"
@@ -263,20 +263,20 @@ def arrow_array(
     return ArrowArray(values, dtype=dtype)
 
 
-mojo_strata._set_arrow_wrapper(ArrowArray.from_raw_buffer)  # ruff: ignore[private-member-access]
+mojo_mostra._set_arrow_wrapper(ArrowArray.from_raw_buffer)  # ruff: ignore[private-member-access]
 
 
 class NativeTask[I, O](Combinable, Task[I, O]):
-    """Composable Python wrapper around a GIL-free `mojo_strata.NativeStage`.
+    """Composable Python wrapper around a GIL-free `mojo_mostra.NativeStage`.
 
     When composed with `|` or `&`, `NativeTask` unwraps directly to its
-    underlying `mojo_strata.NativeStage` so `TaskGroup` executes it without
+    underlying `mojo_mostra.NativeStage` so `TaskGroup` executes it without
     acquiring the Python GIL and fuses consecutive native stages.
     """
 
-    inner_native: mojo_strata.NativeStage[I, O]
+    inner_native: mojo_mostra.NativeStage[I, O]
 
-    def __init__(self, native: mojo_strata.NativeStage[I, O]) -> None:
+    def __init__(self, native: mojo_mostra.NativeStage[I, O]) -> None:
         self.inner_native = native
 
     @property
@@ -301,18 +301,18 @@ class NativeTask[I, O](Combinable, Task[I, O]):
 
 def native_stage(
     target: NativeTask[Any, Any]
-    | mojo_strata.NativeStage[Any, Any]
+    | mojo_mostra.NativeStage[Any, Any]
     | NativeCapsuleProvider
     | object,
     *,
     name: str | None = None,
 ) -> NativeTask[Any, Any]:
-    """Lift a native stage, `strata.native_stage.v1` PyCapsule, or provider.
+    """Lift a native stage, `mostra.native_stage.v1` PyCapsule, or provider.
 
     Parameters
     ----------
     target : NativeTask | NativeStage | NativeCapsuleProvider | object
-        Existing native stage, `strata.native_stage.v1` PyCapsule, or an object
+        Existing native stage, `mostra.native_stage.v1` PyCapsule, or an object
         implementing `as_native_capsule()`.
     name : str | None, optional
         Display name used when wrapping a raw PyCapsule.
@@ -324,7 +324,7 @@ def native_stage(
     """
     if isinstance(target, NativeTask):
         return target
-    if isinstance(target, mojo_strata.NativeStage):
+    if isinstance(target, mojo_mostra.NativeStage):
         return NativeTask(target)
     capsule = (
         target.as_native_capsule()
@@ -332,7 +332,7 @@ def native_stage(
         else target
     )
     stage_name = name if name is not None else "native_capsule"
-    return NativeTask(mojo_strata.native_from_capsule(capsule, stage_name))
+    return NativeTask(mojo_mostra.native_from_capsule(capsule, stage_name))
 
 
 def native_int_linear(
@@ -357,7 +357,7 @@ def native_int_linear(
     NativeTask[int, int]
         Composable GIL-free integer stage.
     """
-    return NativeTask(mojo_strata.native_int_linear(scale, bias, name))
+    return NativeTask(mojo_mostra.native_int_linear(scale, bias, name))
 
 
 def native_float_linear(
@@ -382,7 +382,7 @@ def native_float_linear(
     NativeTask[float, float]
         Composable GIL-free float64 stage.
     """
-    return NativeTask(mojo_strata.native_float_linear(scale, bias, name))
+    return NativeTask(mojo_mostra.native_float_linear(scale, bias, name))
 
 
 def native_float_poly(
@@ -410,7 +410,7 @@ def native_float_poly(
     NativeTask[float, float]
         Composable GIL-free float64 polynomial stage.
     """
-    return NativeTask(mojo_strata.native_float_poly(c0, c1, c2, name))
+    return NativeTask(mojo_mostra.native_float_poly(c0, c1, c2, name))
 
 
 def native_cpu_work(
@@ -432,7 +432,7 @@ def native_cpu_work(
     NativeTask[int, int]
         Composable GIL-free compute stage.
     """
-    return NativeTask(mojo_strata.native_cpu_work(iterations, name))
+    return NativeTask(mojo_mostra.native_cpu_work(iterations, name))
 
 
 def native_arrow_int_linear(
@@ -461,7 +461,7 @@ def native_arrow_int_linear(
         Composable Arrow stage returning an `ArrowArray[int]`.
     """
     return NativeTask(
-        mojo_strata.native_arrow_int_linear(scale, bias, use_gpu, name)
+        mojo_mostra.native_arrow_int_linear(scale, bias, use_gpu, name)
     )
 
 
@@ -491,7 +491,7 @@ def native_arrow_float_linear(
         Composable Arrow stage returning an `ArrowArray[float]`.
     """
     return NativeTask(
-        mojo_strata.native_arrow_float_linear(scale, bias, use_gpu, name)
+        mojo_mostra.native_arrow_float_linear(scale, bias, use_gpu, name)
     )
 
 
@@ -524,7 +524,7 @@ def native_arrow_float_poly(
         Composable Arrow stage returning an `ArrowArray[float]`.
     """
     return NativeTask(
-        mojo_strata.native_arrow_float_poly(c0, c1, c2, use_gpu, name)
+        mojo_mostra.native_arrow_float_poly(c0, c1, c2, use_gpu, name)
     )
 
 
@@ -614,12 +614,12 @@ def has_gpu() -> bool:
     bool
         `True` if a supported GPU is present, otherwise `False`.
     """
-    return bool(mojo_strata.has_gpu())
+    return bool(mojo_mostra.has_gpu())
 
 
 @dataclass(frozen=True)
 class RuntimeInfo:
-    """Snapshot of the active Python and Strata runtime concurrency capabilities."""
+    """Snapshot of the active Python and Mostra runtime concurrency capabilities."""
 
     python_version: str
     gil_enabled: bool
@@ -644,7 +644,7 @@ def is_gil_enabled() -> bool:
 
 
 def runtime_info() -> RuntimeInfo:
-    """Return concurrency capabilities of the current Python + Mojo Strata runtime.
+    """Return concurrency capabilities of the current Python + Mojo Mostra runtime.
 
     Returns
     -------
@@ -655,7 +655,7 @@ def runtime_info() -> RuntimeInfo:
     return RuntimeInfo(
         python_version=sys.version.split()[0],
         gil_enabled=is_gil_enabled(),
-        native_gil_free=hasattr(mojo_strata, "NativeStage"),
+        native_gil_free=hasattr(mojo_mostra, "NativeStage"),
         cpu_count=os.cpu_count() or 1,
         gpu_available=has_gpu(),
     )

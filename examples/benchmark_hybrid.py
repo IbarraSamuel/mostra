@@ -1,6 +1,6 @@
-"""Benchmark: Strata v2 Microbenchmarks & Hybrid GIL-Free Mojo Parallelism.
+"""Benchmark: Mostra v2 Microbenchmarks & Hybrid GIL-Free Mojo Parallelism.
 
-Run from the repository root after building `mojo_strata.so`:
+Run from the repository root after building `mojo_mostra.so`:
 
     uv run python examples/benchmark_hybrid.py
 """
@@ -11,7 +11,7 @@ import asyncio
 import time
 from typing import TYPE_CHECKING
 
-from strata import (
+from mostra import (
     TracingExecutor,
     arun,
     map_stage,
@@ -152,7 +152,7 @@ def _run_microbenchmarks() -> None:
 
 def main() -> None:
     info = runtime_info()
-    print("=== Strata v2 Performance & Hybrid Parallelism Benchmark ===")
+    print("=== Mostra v2 Performance & Hybrid Parallelism Benchmark ===")
     print(
         f"Python {info.python_version} | GIL enabled: {info.gil_enabled} | "
         f"CPUs: {info.cpu_count} | Native GIL-free: {info.native_gil_free}"

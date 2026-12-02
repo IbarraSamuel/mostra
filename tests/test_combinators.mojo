@@ -1,13 +1,13 @@
-"""Tests for Strata v2 dataflow combinators (`Id`, `Select`, `Spread`, `Zip`,
+"""Tests for Mostra v2 dataflow combinators (`Id`, `Select`, `Spread`, `Zip`,
 `Map`, `Branch`) in runtime and comptime pipelines.
 """
 
 from std.testing import TestSuite, assert_equal, assert_true
 from std.time import sleep
 
-from strata.executors import BoundedExecutor, SequentialExecutor, TracingExecutor
-from strata.pipeline import Fn
-from strata.pipeline.combinators import (
+from mostra.executors import BoundedExecutor, SequentialExecutor, TracingExecutor
+from mostra.pipeline import Fn
+from mostra.pipeline.combinators import (
     branch,
     identity,
     map_stage,
@@ -15,7 +15,7 @@ from strata.pipeline.combinators import (
     spread,
     zip_stages,
 )
-from strata.pipeline.compt import F, Id, Spread2, Spread3
+from mostra.pipeline.compt import F, Id, Spread2, Spread3
 
 
 def _inc(x: Int) -> Int:

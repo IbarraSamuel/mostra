@@ -1,8 +1,8 @@
-"""Tests for Strata v2 asynchronous compile-time pipelines (`strata.pipeline.async_fn`)."""
+"""Tests for Mostra v2 asynchronous compile-time pipelines (`mostra.pipeline.async_fn`)."""
 
 from std.testing import TestSuite, assert_equal
 
-from strata.pipeline.async_fn import AF, AsyncFn, Sync, group, par_fn, par_fns
+from mostra.pipeline.async_fn import AF, AsyncFn, Sync, group, par_fn, par_fns
 
 
 def parse_int(s: String) -> Int:

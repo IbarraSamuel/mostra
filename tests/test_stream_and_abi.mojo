@@ -1,6 +1,6 @@
 """Tests for Mojo bounded-memory stream_map and native interop ABI structs."""
 
-from strata.interop.native_abi import (
+from mostra.interop.native_abi import (
     ARROW_ARRAY_CAPSULE_NAME,
     ARROW_SCHEMA_CAPSULE_NAME,
     NATIVE_KIND_ARROW_FLOAT64,
@@ -16,8 +16,8 @@ from strata.interop.native_abi import (
     NativeStageDescriptor,
     NativeValue,
 )
-from strata.pipeline import Fn
-from strata.pipeline.combinators import OutputSink, stream_map
+from mostra.pipeline import Fn
+from mostra.pipeline.combinators import OutputSink, stream_map
 from std.testing import TestSuite, assert_equal, assert_true
 
 
@@ -90,7 +90,7 @@ def test_native_abi_value_and_descriptor() raises:
     assert_true(not d.ctx_deleter)
     assert_true(NATIVE_KIND_FLOAT64 != NATIVE_KIND_INT64)
     assert_true(NATIVE_KIND_ARROW_FLOAT64 != NATIVE_KIND_ARROW_INT64)
-    assert_equal(String(NATIVE_STAGE_CAPSULE_NAME), "strata.native_stage.v1")
+    assert_equal(String(NATIVE_STAGE_CAPSULE_NAME), "mostra.native_stage.v1")
     assert_equal(String(ARROW_SCHEMA_CAPSULE_NAME), "arrow_schema")
     assert_equal(String(ARROW_ARRAY_CAPSULE_NAME), "arrow_array")
 

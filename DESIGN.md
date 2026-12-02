@@ -1,6 +1,6 @@
-# Strata Design & Architecture
+# Mostra Design & Architecture
 
-This document describes the internal architecture, type-system encoding, execution model, memory and error-handling invariants, and CPython/C-ABI interoperability of **Strata v2**.
+This document describes the internal architecture, type-system encoding, execution model, memory and error-handling invariants, and CPython/C-ABI interoperability of **Mostra v2**.
 
 For practical usage instructions and tutorials, see [README.md](README.md) and the topic guides under [`docs/`](docs/).
 
@@ -12,8 +12,8 @@ For practical usage instructions and tutorials, see [README.md](README.md) and t
 2. [Repository & Module Layout](#2-repository--module-layout)
 3. [Mojo Pipeline Engines & Memory Model](#3-mojo-pipeline-engines--memory-model)
 4. [Pluggable Executors & Zero-Cost Tracing](#4-pluggable-executors--zero-cost-tracing)
-5. [Python Extension (`mojo_strata.so`) & Hybrid Execution](#5-python-extension-mojo_strataso--hybrid-execution)
-6. [`strata.native_stage.v1` PyCapsule C-ABI Specification](#6-stratanative_stagev1-pycapsule-c-abi-specification)
+5. [Python Extension (`mojo_mostra.so`) & Hybrid Execution](#5-python-extension-mojo_mostraso--hybrid-execution)
+6. [`mostra.native_stage.v1` PyCapsule C-ABI Specification](#6-mostranative_stagev1-pycapsule-c-abi-specification)
 7. [`asyncio` Integration & Sliding-Window Backpressure](#7-asyncio-integration--sliding-window-backpressure)
 8. [Performance & Hybrid Parallelism Benchmarks](#8-performance--hybrid-parallelism-benchmarks)
 
@@ -21,7 +21,7 @@ For practical usage instructions and tutorials, see [README.md](README.md) and t
 
 ## 1. Design Goals & Unified Operator Algebra
 
-Strata v2 unifies every Mojo and Python execution engine behind three composition primitives:
+Mostra v2 unifies every Mojo and Python execution engine behind three composition primitives:
 
 - **`a | b` (Sequential Pipe)**: Kleisli-like composition where `a.O == b.I` is verified statically (at compile time in Mojo, via PEP 695/646 generics in Python type checkers).
 - **`a & b` (Associative Parallel Fan-Out)**: Broadcasts the shared input `I` to all branches inside **one flat `TaskGroup`** and collects outputs into a single flat tuple `(O1, O2, ..., On)`.
@@ -44,7 +44,7 @@ Because `Group[Inner]` conforms to `ComposableStage` with `_IS_PARALLEL = False`
 ## 2. Repository & Module Layout
 
 ```text
-strata/
+mostra/
 ├── README.md                          # User-facing quickstart and usage guide
 ├── DESIGN.md                          # Architecture, runtime internals, C-ABI, benchmarks
 ├── docs/                              # Focused user guides
@@ -52,7 +52,7 @@ strata/
 │   ├── combinators-and-resilience.md
 │   ├── executors-and-introspection.md
 │   └── python-hybrid-async-streaming.md
-├── src/                               # Mojo package (`strata`)
+├── src/                               # Mojo package (`mostra`)
 │   ├── _internal/
 │   │   └── runtime.mojo               # Single facade over std.runtime._asyncrt & placement intrinsics
 │   ├── executors/
@@ -68,21 +68,21 @@ strata/
 │   │   ├── __init__.mojo              # MutStage, Series, flat Parallel (1 TaskGroup)
 │   │   └── async_stage.mojo           # AsyncMutStage, AsyncSeries, flat AsyncParallel (1 TaskGroup)
 │   └── interop/
-│       ├── native_abi.mojo            # Public Mojo helpers for exporting strata.native_stage.v1 PyCapsules
-│       └── python_interop.mojo        # Core CPython extension (mojo_strata.so): TaskGroup, NativeStage, plan fusion (std-only)
+│       ├── native_abi.mojo            # Public Mojo helpers for exporting mostra.native_stage.v1 PyCapsules
+│       └── python_interop.mojo        # Core CPython extension (mojo_mostra.so): TaskGroup, NativeStage, plan fusion (std-only)
 ├── hatch_build.py                     # Hatch build hook compiling python_interop.mojo (or python_gpu_interop.mojo when max is installed)
-├── python/                            # Python package (`strata`)
+├── python/                            # Python package (`mostra`)
 │   └── src/
 │       ├── interop/
 │       │   └── python_gpu_interop.mojo # Optional MAX GPU entrypoint registering DeviceContext GPU kernels
-│       └── strata/
+│       └── mostra/
 │           ├── graph.py               # Combinable, Task, FnTask, GroupedTask, SerTaskGroup, ParTaskGroup
 │           ├── combinators.py         # identity, select, spread, zip_tasks, map_task, branch, retry, fallback, timeout
 │           ├── introspect.py          # GraphStats, to_mermaid, to_dot, SequentialExecutor, TracingExecutor
 │           ├── native.py              # NativeTask, native_stage, native_*/gpu_* kernels, ArrowArray, runtime_info
 │           ├── async_support.py       # AsyncTask, async_task, native asyncio arun
 │           ├── streaming.py           # map_stage, stream_stage, astream_stage with sliding-window backpressure
-│           └── mojo_strata.pyi        # PEP 695/646 static type stubs for the native extension
+│           └── mojo_mostra.pyi        # PEP 695/646 static type stubs for the native extension
 ├── examples/                          # Runnable Mojo & hybrid Python benchmark scripts
 └── tests/                             # Mojo test suites & `mojo doc` completeness verification
 ```
@@ -91,12 +91,12 @@ strata/
 
 | Module | Representation | Heap Alloc | Ownership | Error Model | Async | `Executor` Support |
 | :--- | :--- | :---: | :--- | :--- | :---: | :---: |
-| `strata.pipeline` (borrowed) | `Pointer[S, origin]` | Zero | Immutable borrow (`ImmOrigin`) | Infallible | Sync | Yes |
-| `strata.pipeline` (`owned`) | By-value structs | Zero | Owned (`Movable`) | Infallible | Sync | Yes |
-| `strata.pipeline.compt` | Zero-sized types (ZST) | Zero | Stateless ZST | Infallible | Sync + `comptime` | Yes |
-| `strata.pipeline.async_fn` | Zero-sized types (ZST) | Zero | Stateless ZST | Infallible | `__async def` | Direct `TaskGroup` |
-| `strata.pipeline.fallible` | `Pointer[S, origin]` | Per-error msg | Immutable borrow (`ImmOrigin`) | `raises Error` | Sync | Direct `TaskGroup` |
-| `strata.stateful` / `async_stage` | `_MutTaskRef` or owned | Zero | `MutOrigin` or owned | Infallible | Sync / `__async` | Direct `TaskGroup` |
+| `mostra.pipeline` (borrowed) | `Pointer[S, origin]` | Zero | Immutable borrow (`ImmOrigin`) | Infallible | Sync | Yes |
+| `mostra.pipeline` (`owned`) | By-value structs | Zero | Owned (`Movable`) | Infallible | Sync | Yes |
+| `mostra.pipeline.compt` | Zero-sized types (ZST) | Zero | Stateless ZST | Infallible | Sync + `comptime` | Yes |
+| `mostra.pipeline.async_fn` | Zero-sized types (ZST) | Zero | Stateless ZST | Infallible | `__async def` | Direct `TaskGroup` |
+| `mostra.pipeline.fallible` | `Pointer[S, origin]` | Per-error msg | Immutable borrow (`ImmOrigin`) | `raises Error` | Sync | Direct `TaskGroup` |
+| `mostra.stateful` / `async_stage` | `_MutTaskRef` or owned | Zero | `MutOrigin` or owned | Infallible | Sync / `__async` | Direct `TaskGroup` |
 
 ---
 
@@ -104,7 +104,7 @@ strata/
 
 ### Runtime Isolation (`src/_internal/runtime.mojo`)
 
-Mojo's coroutine scheduler (`std.runtime._asyncrt.TaskGroup` and `_run`) and MLIR placement initialization intrinsic (`__mlir_op.`lit.ownership.mark_initialized``) are private stdlib/compiler surfaces. Strata confines them exclusively to `src/_internal/runtime.mojo` (`TaskGroup`, `run_coro`, and `uninitialized_storage[T]()`) so compiler upgrades never ripple across user-facing modules.
+Mojo's coroutine scheduler (`std.runtime._asyncrt.TaskGroup` and `_run`) and MLIR placement initialization intrinsic (`__mlir_op.`lit.ownership.mark_initialized``) are private stdlib/compiler surfaces. Mostra confines them exclusively to `src/_internal/runtime.mojo` (`TaskGroup`, `run_coro`, and `uninitialized_storage[T]()`) so compiler upgrades never ripple across user-facing modules.
 
 ### Inline-Last `TaskGroup` Scheduling
 
@@ -125,16 +125,16 @@ Output tuples (`Tuple[*Outputs]`) and `List[O]` buffers in `Parallel`, `OwnedPar
   - Every branch runs to completion before `tg` finishes (including catching any error from the inline final branch *before* awaiting `tg`).
   - Before re-raising (`Error` for a single failure, or `"Parallel stage failures (N): ..."` for multiple failures), `RaisingParallel` explicitly destroys (`unsafe_destroy_pointee`) only those tuple slots whose branches succeeded, preventing both double-frees on failed slots and memory leaks on succeeded slots.
 
-### Compile-Time vs Runtime Parity (`strata.pipeline.compt`)
+### Compile-Time vs Runtime Parity (`mostra.pipeline.compt`)
 
-Mojo's compile-time interpreter cannot invoke `_asyncrt` thread-pool FFI calls. `strata.pipeline.compt` solves this by giving every `FnTrait` two execution entry points:
+Mojo's compile-time interpreter cannot invoke `_asyncrt` thread-pool FFI calls. `mostra.pipeline.compt` solves this by giving every `FnTrait` two execution entry points:
 
 - `run_sequential(val)`: Purely synchronous evaluation used by `comptime_run[value]` and `SequentialExecutor`.
 - `exec(val)` / `run(val)`: Concurrent `TaskGroup` evaluation at runtime.
 
 Because stages in `compt` are pure functions, `diamond.comptime_run[x]` evaluates arbitrarily nested parallel diamonds and `group(...)` hierarchies at compile time while `diamond.run(x)` dispatches the exact same type-level DAG concurrently at runtime.
 
-### Non-Blocking Coroutine Composition (`strata.pipeline.async_fn`)
+### Non-Blocking Coroutine Composition (`mostra.pipeline.async_fn`)
 
 `AsyncFnTrait` defines `@staticmethod __async def exec_async(in_ptr, out_ptr)` taking typed `Pointer`s rather than passing values across nested `run_coro` calls:
 
@@ -150,7 +150,7 @@ Because stages in `compt` are pure functions, `diamond.comptime_run[x]` evaluate
 
 ## 4. Pluggable Executors & Zero-Cost Tracing
 
-`strata.executors.Executor` exposes three compile-time constants alongside runtime hooks:
+`mostra.executors.Executor` exposes three compile-time constants alongside runtime hooks:
 
 ```mojo
 trait Executor:
@@ -166,9 +166,9 @@ trait Executor:
 
 ---
 
-## 5. Python Extension (`mojo_strata.so`) & Hybrid Execution
+## 5. Python Extension (`mojo_mostra.so`) & Hybrid Execution
 
-`src/interop/python_interop.mojo` compiles into the CPython extension module `strata.mojo_strata`.
+`src/interop/python_interop.mojo` compiles into the CPython extension module `mostra.mojo_mostra`.
 
 ### Copy-on-Write Immutability & Precomputed Execution Plans
 
@@ -195,7 +195,7 @@ When a parallel `TaskGroup` (`&`) executes:
    - Native branches run 100% GIL-free in parallel on worker threads; Python callable branches acquire `with GILAcquired():` only around their individual CPython call (`PyObject_CallOneArg` cached via `_CAPI_CACHE`).
 3. **PEP 654 Exception Aggregation**:
    - Per-branch CPython exceptions are captured via `PyErr_GetRaisedException()` without aborting sibling tasks prematurely.
-   - After `tg` synchronization: if 1 branch failed, that exact exception (preserving original traceback) is restored via `PyErr_SetRaisedException`; if $>1$ branches failed, Strata constructs and raises `ExceptionGroup` (or `BaseExceptionGroup` if any failure is a non-`Exception` `BaseException` such as `KeyboardInterrupt`).
+   - After `tg` synchronization: if 1 branch failed, that exact exception (preserving original traceback) is restored via `PyErr_SetRaisedException`; if $>1$ branches failed, Mostra constructs and raises `ExceptionGroup` (or `BaseExceptionGroup` if any failure is a non-`Exception` `BaseException` such as `KeyboardInterrupt`).
 
 ### GIL-Free Batch Work-Stealing (`map_list`)
 
@@ -207,64 +207,64 @@ For any single `NativeStage` or any `TaskGroup` where `is_pure_native() == True`
 
 ---
 
-## 6. `strata.native_stage.v1` PyCapsule C-ABI Specification
+## 6. `mostra.native_stage.v1` PyCapsule C-ABI Specification
 
-External Mojo, C, C++, or Rust shared libraries can export GIL-free stages to Python Strata without linking against `mojo_strata.so` by returning a `PyCapsule` named `"strata.native_stage.v1"` pointing to a heap-allocated `NativeStageDescriptor`.
+External Mojo, C, C++, or Rust shared libraries can export GIL-free stages to Python Mostra without linking against `mojo_mostra.so` by returning a `PyCapsule` named `"mostra.native_stage.v1"` pointing to a heap-allocated `NativeStageDescriptor`.
 
 ### C-Compatible Data Layout
 
 ```c
-// Capsule name: "strata.native_stage.v1"
+// Capsule name: "mostra.native_stage.v1"
 
-enum StrataNativeKind : int32_t {
-    STRATA_NATIVE_KIND_INT64         = 0,
-    STRATA_NATIVE_KIND_FLOAT64       = 1,
-    STRATA_NATIVE_KIND_VALUE         = 2,
-    STRATA_NATIVE_KIND_ARROW_FLOAT64 = 3,
-    STRATA_NATIVE_KIND_ARROW_INT64   = 4,
+enum MostraNativeKind : int32_t {
+    MOSTRA_NATIVE_KIND_INT64         = 0,
+    MOSTRA_NATIVE_KIND_FLOAT64       = 1,
+    MOSTRA_NATIVE_KIND_VALUE         = 2,
+    MOSTRA_NATIVE_KIND_ARROW_FLOAT64 = 3,
+    MOSTRA_NATIVE_KIND_ARROW_INT64   = 4,
 };
 
-enum StrataNativeValTag : int32_t {
-    STRATA_NATIVE_VAL_INT64   = 0,
-    STRATA_NATIVE_VAL_FLOAT64 = 1,
-    STRATA_NATIVE_VAL_BOOL    = 2,
+enum MostraNativeValTag : int32_t {
+    MOSTRA_NATIVE_VAL_INT64   = 0,
+    MOSTRA_NATIVE_VAL_FLOAT64 = 1,
+    MOSTRA_NATIVE_VAL_BOOL    = 2,
 };
 
-typedef struct StrataNativeValue {
-    int32_t kind;       // StrataNativeValTag
+typedef struct MostraNativeValue {
+    int32_t kind;       // MostraNativeValTag
     int32_t _pad;       // Explicit 8-byte alignment padding
     int64_t int_val;    // Used for INT64 and BOOL (0 or 1)
     double  float_val;  // Used for FLOAT64
-} StrataNativeValue;    // 24 bytes
+} MostraNativeValue;    // 24 bytes
 
-typedef int64_t (*StrataNativeIntFn)(int64_t x, void* ctx);
-typedef double  (*StrataNativeFloatFn)(double x, void* ctx);
-typedef int32_t (*StrataNativeValueFn)(
-    const StrataNativeValue* input,
-    StrataNativeValue* output,
+typedef int64_t (*MostraNativeIntFn)(int64_t x, void* ctx);
+typedef double  (*MostraNativeFloatFn)(double x, void* ctx);
+typedef int32_t (*MostraNativeValueFn)(
+    const MostraNativeValue* input,
+    MostraNativeValue* output,
     void* ctx
 );
-typedef int32_t (*StrataNativeArrowFloatFn)(
+typedef int32_t (*MostraNativeArrowFloatFn)(
     const double* in_ptr,
     double* out_ptr,
     int64_t length,
     void* ctx
 );
-typedef int32_t (*StrataNativeArrowIntFn)(
+typedef int32_t (*MostraNativeArrowIntFn)(
     const int64_t* in_ptr,
     int64_t* out_ptr,
     int64_t length,
     void* ctx
 );
-typedef void (*StrataNativeCtxDeleter)(void* ctx);
+typedef void (*MostraNativeCtxDeleter)(void* ctx);
 
-typedef struct StrataNativeStageDescriptor {
-    int32_t                kind;         // StrataNativeKind
+typedef struct MostraNativeStageDescriptor {
+    int32_t                kind;         // MostraNativeKind
     int32_t                _pad;         // Explicit 8-byte alignment padding
     void*                  fn_ptr;       // Function pointer matching `kind`
     void*                  ctx;          // Optional opaque user state (may be NULL)
-    StrataNativeCtxDeleter ctx_deleter;  // Optional cleanup callback (may be NULL)
-} StrataNativeStageDescriptor;
+    MostraNativeCtxDeleter ctx_deleter;  // Optional cleanup callback (may be NULL)
+} MostraNativeStageDescriptor;
 ```
 
 ### ABI Contracts & Safety Invariants
@@ -272,10 +272,10 @@ typedef struct StrataNativeStageDescriptor {
 - **GIL-Free Execution**: `fn_ptr` is invoked with the CPython GIL released, potentially concurrently from multiple Mojo worker threads. Implementations must be thread-safe and **must not** call CPython C-API functions without explicitly acquiring the GIL.
 - **Status Codes (`NativeValueFn`)**: Returning `0` signals success; returning `_NATIVE_STATUS_OVERFLOW` (`-4`) raises Python `OverflowError`; any other non-zero status raises Python `RuntimeError`.
 - **Strict Input Validation**: `bool` (`True`/`False`) is rejected with `TypeError` for `INT64` and `FLOAT64` stages (even though `bool` subclasses `int` in Python). Built-in integer linear kernels perform checked 64-bit arithmetic and raise `OverflowError` on signed 64-bit overflow.
-- **Exception-Safe Capsule Destruction**: `strata.interop.native_abi._destroy_descriptor_capsule` saves and restores any active CPython exception (`PyErr_GetRaisedException` / `PyErr_SetRaisedException`) around `ctx_deleter` and descriptor deallocation so garbage collection during stack unwinding never clobbers an in-flight exception.
+- **Exception-Safe Capsule Destruction**: `mostra.interop.native_abi._destroy_descriptor_capsule` saves and restores any active CPython exception (`PyErr_GetRaisedException` / `PyErr_SetRaisedException`) around `ctx_deleter` and descriptor deallocation so garbage collection during stack unwinding never clobbers an in-flight exception.
 - **Apache Arrow C Data Interface (`__arrow_c_array__`) & GPU Device-Resident Chain Fusion**:
-  - `mojo_strata.ArrowBuffer` and `strata.ArrowArray` implement the official Apache Arrow PyCapsule protocol (`"arrow_schema"` and `"arrow_array"` pointing to C-ABI `ArrowCSchema` and `ArrowCArray`). Exported `ArrowCArray` descriptors hold a strong `Py_IncRef` on the owning `ArrowBuffer` in `private_data` and release it in the C-ABI `release` callback.
-  - On input, `_unbox_for_arrow` downcasts `strata.ArrowArray` / `mojo_strata.ArrowBuffer` in $O(1)$ without capsule allocation, or consumes any external `__arrow_c_array__()` provider (`pyarrow.Array`, `polars.Series`, `nanoarrow`, etc.) directly from `ArrowCArray.buffers[1]` (rejecting `null_count > 0` with `ValueError`).
+  - `mojo_mostra.ArrowBuffer` and `mostra.ArrowArray` implement the official Apache Arrow PyCapsule protocol (`"arrow_schema"` and `"arrow_array"` pointing to C-ABI `ArrowCSchema` and `ArrowCArray`). Exported `ArrowCArray` descriptors hold a strong `Py_IncRef` on the owning `ArrowBuffer` in `private_data` and release it in the C-ABI `release` callback.
+  - On input, `_unbox_for_arrow` downcasts `mostra.ArrowArray` / `mojo_mostra.ArrowBuffer` in $O(1)$ without capsule allocation, or consumes any external `__arrow_c_array__()` provider (`pyarrow.Array`, `polars.Series`, `nanoarrow`, etc.) directly from `ArrowCArray.buffers[1]` (rejecting `null_count > 0` with `ValueError`).
   - When consecutive GPU float stages (`gpu_arrow_float_linear`, `gpu_arrow_float_poly`) are chained via `|`, `_run_gpu_arrow_float_chain` fuses them onto a single `max.gpu.host.DeviceContext` using two ping-pong `DeviceBuffer`s (`d_a`, `d_b`), copying host $\to$ device once at the start of the run and device $\to$ host once at the end.
 
 ---
@@ -284,7 +284,7 @@ typedef struct StrataNativeStageDescriptor {
 
 ### Native `asyncio` Runner (`arun`)
 
-`strata.async_support.arun` walks the pipeline AST natively on the caller's `asyncio` event loop:
+`mostra.async_support.arun` walks the pipeline AST natively on the caller's `asyncio` event loop:
 
 - `AsyncTask` coroutines are awaited directly on the event loop with zero thread-switching overhead.
 - Synchronous tasks and `NativeTask`s run via `asyncio.to_thread(...)` so blocking or CPU-heavy stages never stall the event loop.
@@ -293,7 +293,7 @@ typedef struct StrataNativeStageDescriptor {
 
 ### Bounded Sliding-Window Streaming (`stream` / `astream`)
 
-`strata.streaming.stream_stage` and `astream_stage` maintain a strict sliding window of at most `max_in_flight` active items rather than wave barriers:
+`mostra.streaming.stream_stage` and `astream_stage` maintain a strict sliding window of at most `max_in_flight` active items rather than wave barriers:
 
 1. Initial prefill pulls at most `max_in_flight` items from the upstream iterator/generator.
 2. Completed outputs are yielded **before** pulling the next upstream item, so an upstream iterator error never discards already-completed work and infinite generators never buffer unboundedly.

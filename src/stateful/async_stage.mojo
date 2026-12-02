@@ -1,6 +1,6 @@
 """Asynchronous in-place mutable stateful pipelines using `|` and `&` operators.
 
-Consolidates legacy `strata.void.async_mutable` and `strata.void.async_immutable`
+Consolidates legacy `mostra.void.async_mutable` and `mostra.void.async_immutable`
 into a unified API where `&` fan-outs flatten into one `TaskGroup`.
 """
 

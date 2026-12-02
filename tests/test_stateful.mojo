@@ -1,9 +1,9 @@
-"""Tests for Strata v2 stateful mutable pipelines (`strata.stateful`)."""
+"""Tests for Mostra v2 stateful mutable pipelines (`mostra.stateful`)."""
 
 from std.testing import TestSuite, assert_true, assert_equal
 from std.time import monotonic, sleep
 
-from strata import stateful
+from mostra import stateful
 
 comptime TIME = 0.001
 

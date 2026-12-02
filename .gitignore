@@ -19,7 +19,7 @@ package/*.mojoc
 package/*.so
 examples/*.mojoc
 tests/*.mojoc
-python/src/strata/*.so
+python/src/mostra/*.so
 
 .vscode
 kgen.trace.*

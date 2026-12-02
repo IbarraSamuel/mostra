@@ -1,6 +1,6 @@
 # Pluggable Executors & Graph Introspection Guide
 
-Strata v2 separates **what** a pipeline computes (graph topology) from **how** it runs (concurrency and observability) and **how it is inspected** (static metrics and diagram export).
+Mostra v2 separates **what** a pipeline computes (graph topology) from **how** it runs (concurrency and observability) and **how it is inspected** (static metrics and diagram export).
 
 ---
 
@@ -8,7 +8,7 @@ Strata v2 separates **what** a pipeline computes (graph topology) from **how** i
 
 ### Built-In Executors
 
-| Executor | Mojo (`strata.executors`) | Python (`strata`) | Behavior |
+| Executor | Mojo (`mostra.executors`) | Python (`mostra`) | Behavior |
 | :--- | :--- | :--- | :--- |
 | `AsyncRTExecutor` | Default (`IS_PARALLEL = True`) | Default (`pipeline(x)`) | Unbounded parallel dispatch on Mojo `TaskGroup` |
 | `SequentialExecutor` | `SequentialExecutor()` | `SequentialExecutor()` | Single-threaded deterministic execution (no `TaskGroup` calls) |
@@ -17,16 +17,16 @@ Strata v2 separates **what** a pipeline computes (graph topology) from **how** i
 
 ### Executing Mojo Pipelines with `run_with`
 
-Both runtime `strata.pipeline` (borrowed & owned), `strata.pipeline.combinators`, and compile-time `strata.pipeline.compt` stages support `run_with(exec, arg)`:
+Both runtime `mostra.pipeline` (borrowed & owned), `mostra.pipeline.combinators`, and compile-time `mostra.pipeline.compt` stages support `run_with(exec, arg)`:
 
 ```mojo
-from strata.executors import (
+from mostra.executors import (
     AsyncRTExecutor,
     BoundedExecutor,
     SequentialExecutor,
     TracingExecutor,
 )
-from strata.pipeline import Fn, run_with
+from mostra.pipeline import Fn, run_with
 
 def add_one(x: Int) -> Int: return x + 1
 def mul_two(x: Int) -> Int: return x * 2
@@ -63,11 +63,11 @@ def main():
     _ = pipe.run_with(bounded_tracer, 4)
 ```
 
-For compile-time `strata.pipeline.compt` pipelines, call `graph.run_with(exec, val)` directly — stage spans are automatically labeled with the real Mojo function names via `std.reflection.get_function_name`:
+For compile-time `mostra.pipeline.compt` pipelines, call `graph.run_with(exec, val)` directly — stage spans are automatically labeled with the real Mojo function names via `std.reflection.get_function_name`:
 
 ```mojo
-from strata.executors import TracingExecutor
-from strata.pipeline.compt import F
+from mostra.executors import TracingExecutor
+from mostra.pipeline.compt import F
 
 def step_a(x: Int) -> Int: return x + 1
 def step_b(x: Int) -> Int: return x * 2
@@ -82,10 +82,10 @@ def main():
 
 ### Writing a Custom Mojo `Executor`
 
-Implement the `Executor` trait in `strata.executors` to build custom telemetry, logging, or concurrency policies:
+Implement the `Executor` trait in `mostra.executors` to build custom telemetry, logging, or concurrency policies:
 
 ```mojo
-from strata.executors import Executor
+from mostra.executors import Executor
 
 struct CountingExecutor(Executor, Movable):
     comptime IS_PARALLEL: Bool = False
@@ -116,7 +116,7 @@ struct CountingExecutor(Executor, Movable):
 ### Python Executors (`SequentialExecutor`, `TracingExecutor`)
 
 ```python
-from strata import SequentialExecutor, TracingExecutor, spread, task
+from mostra import SequentialExecutor, TracingExecutor, spread, task
 
 @task
 def double(x: int) -> int:
@@ -149,18 +149,18 @@ tracer.clear()
 
 ## 2. Graph Introspection & Visualization
 
-### Compile-Time Introspection in Mojo (`strata.pipeline.compt`)
+### Compile-Time Introspection in Mojo (`mostra.pipeline.compt`)
 
-Every `strata.pipeline.compt` pipeline exposes zero-cost compile-time topology constants and diagram exporters:
+Every `mostra.pipeline.compt` pipeline exposes zero-cost compile-time topology constants and diagram exporters:
 
 - `STAGE_COUNT`: Total number of leaf stages in the graph.
 - `MAX_PARALLEL_WIDTH`: Maximum simultaneous parallel branch width.
 - `CRITICAL_DEPTH`: Longest sequential path length (in leaf stages).
 - `to_mermaid()`: Renders a `flowchart LR` Mermaid diagram with `subgraph` blocks for explicit `group(...)` wrappers.
-- `to_dot()`: Renders a Graphviz `digraph Strata` with `subgraph cluster_*` blocks for `group(...)`.
+- `to_dot()`: Renders a Graphviz `digraph Mostra` with `subgraph cluster_*` blocks for `group(...)`.
 
 ```mojo
-from strata.pipeline.compt import F, Spread2, group
+from mostra.pipeline.compt import F, Spread2, group
 
 def parse(x: Int) -> Int: return x + 1
 def left(x: Int) -> Int: return x * 2
@@ -193,10 +193,10 @@ flowchart LR
 
 ### Runtime Introspection in Python (`stats`, `to_mermaid`, `to_dot`)
 
-Every composed Python pipeline (`_BaseTaskGroup`) exposes `.stats()`, `.to_mermaid(direction="LR")`, and `.to_dot(name="Strata", direction="LR")`, and standalone functions `graph_stats(stage)`, `to_mermaid(stage)`, and `to_dot(stage)` work on any stage or combinator:
+Every composed Python pipeline (`_BaseTaskGroup`) exposes `.stats()`, `.to_mermaid(direction="LR")`, and `.to_dot(name="Mostra", direction="LR")`, and standalone functions `graph_stats(stage)`, `to_mermaid(stage)`, and `to_dot(stage)` work on any stage or combinator:
 
 ```python
-from strata import group, native_int_linear, spread, task
+from mostra import group, native_int_linear, spread, task
 
 @task
 def parse(s: str) -> int:

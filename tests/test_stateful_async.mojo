@@ -1,9 +1,9 @@
-"""Tests for Strata v2 async stateful pipelines (`strata.stateful.async_stage`)."""
+"""Tests for Mostra v2 async stateful pipelines (`mostra.stateful.async_stage`)."""
 
 from std.testing import TestSuite, assert_true, assert_equal
 from std.time import monotonic, sleep
 
-from strata.stateful import async_stage
+from mostra.stateful import async_stage
 
 comptime TIME = 0.001
 

@@ -2,7 +2,7 @@
 
 from std.testing import TestSuite, assert_equal, assert_true
 
-from strata.pipeline.compt import F, group
+from mostra.pipeline.compt import F, group
 
 
 def _parse(x: Int) -> Int:
@@ -63,7 +63,7 @@ def test_mermaid_and_dot_rendering() raises:
     assert_true("-->" in mmd)
 
     var dot = diamond.to_dot()
-    assert_true(dot.startswith("digraph Strata {"))
+    assert_true(dot.startswith("digraph Mostra {"))
     assert_true("_parse" in dot)
     assert_true("_merge3" in dot)
     assert_true("->" in dot)

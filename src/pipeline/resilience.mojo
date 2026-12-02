@@ -273,7 +273,7 @@ struct Timeout[origin: ImmOrigin, //, Inner: FallibleStage](
         if isnan(timeout_secs) or timeout_secs <= 0.0:
             self.timeout_ns = 0
         elif isinf(timeout_secs) or timeout_secs >= _MAX_TIMEOUT_SECS:
-            self.timeout_ns = Int.MAX
+            self.timeout_ns = Int.max
         else:
             var ns = Int(timeout_secs * 1_000_000_000.0)
             self.timeout_ns = ns if ns > 0 else 0

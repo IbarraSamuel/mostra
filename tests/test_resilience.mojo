@@ -3,9 +3,9 @@
 from std.testing import TestSuite, assert_equal, assert_raises, assert_true
 from std.time import sleep
 
-from strata.pipeline import Fn
-from strata.pipeline.fallible import ComposableFallibleStage, RaisingFn
-from strata.pipeline.resilience import fallback, recover, retry, timeout
+from mostra.pipeline import Fn
+from mostra.pipeline.fallible import ComposableFallibleStage, RaisingFn
+from mostra.pipeline.resilience import fallback, recover, retry, timeout
 
 
 struct FlakyStage(ComposableFallibleStage):

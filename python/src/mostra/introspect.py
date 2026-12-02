@@ -7,9 +7,9 @@ from dataclasses import dataclass, field
 from time import perf_counter_ns
 from typing import TYPE_CHECKING, Any, cast
 
-from strata import mojo_strata
-from strata.async_support import AsyncTask
-from strata.combinators import (
+from mostra import mojo_mostra
+from mostra.async_support import AsyncTask
+from mostra.combinators import (
     BranchTask,
     FallbackTask,
     IdTask,
@@ -23,7 +23,7 @@ from strata.combinators import (
     _run_with_timeout,
     _validate_zip_input,
 )
-from strata.graph import (
+from mostra.graph import (
     FnTask,
     GroupedTask,
     GroupMode,
@@ -44,7 +44,7 @@ _MAX_TRACE_CACHE = 256
 
 @dataclass(frozen=True)
 class GraphStats:
-    """Static topology summary of a Strata task graph."""
+    """Static topology summary of a Mostra task graph."""
 
     stage_count: int
     max_parallel_width: int
@@ -116,11 +116,11 @@ def _stage_label(obj: object) -> str:
     return label
 
 
-def _unwrap_group(obj: object) -> mojo_strata.TaskGroup[Any, Any] | None:
+def _unwrap_group(obj: object) -> mojo_mostra.TaskGroup[Any, Any] | None:
     if isinstance(obj, _BaseTaskGroup):
-        return cast("mojo_strata.TaskGroup[Any, Any]", obj.inner)
-    if isinstance(obj, mojo_strata.TaskGroup):
-        return cast("mojo_strata.TaskGroup[Any, Any]", obj)
+        return cast("mojo_mostra.TaskGroup[Any, Any]", obj.inner)
+    if isinstance(obj, mojo_mostra.TaskGroup):
+        return cast("mojo_mostra.TaskGroup[Any, Any]", obj)
     return None
 
 
@@ -192,7 +192,7 @@ def _combinator_stats(stage: object) -> GraphStats | None:
 
 
 def graph_stats(stage: object) -> GraphStats:
-    """Compute topology statistics for any Strata stage or composed graph.
+    """Compute topology statistics for any Mostra stage or composed graph.
 
     Parameters
     ----------
@@ -349,7 +349,7 @@ class _DiagramBuilder:
 
 
 def to_mermaid(stage: object, *, direction: str = "LR") -> str:
-    """Render a Strata pipeline topology as a Mermaid flowchart.
+    """Render a Mostra pipeline topology as a Mermaid flowchart.
 
     Parameters
     ----------
@@ -363,13 +363,13 @@ def to_mermaid(stage: object, *, direction: str = "LR") -> str:
     str
         Mermaid flowchart source.
     """
-    builder = _DiagramBuilder(is_dot=False, direction=direction, name="Strata")
+    builder = _DiagramBuilder(is_dot=False, direction=direction, name="Mostra")
     builder.emit(stage, [])
     return builder.finish()
 
 
-def to_dot(stage: object, *, name: str = "Strata", direction: str = "LR") -> str:
-    """Render a Strata pipeline topology as a Graphviz DOT graph.
+def to_dot(stage: object, *, name: str = "Mostra", direction: str = "LR") -> str:
+    """Render a Mostra pipeline topology as a Graphviz DOT graph.
 
     Parameters
     ----------

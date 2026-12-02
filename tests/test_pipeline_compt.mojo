@@ -1,9 +1,9 @@
-"""Tests for Strata v2 compile-time pipelines (`strata.pipeline.compt`)."""
+"""Tests for Mostra v2 compile-time pipelines (`mostra.pipeline.compt`)."""
 
 from std.testing import TestSuite, assert_true, assert_equal
 from std.time import monotonic, sleep
 
-from strata.pipeline.compt import F, Unit, group
+from mostra.pipeline.compt import F, Unit, group
 
 comptime TIME = 0.001
 
@@ -107,7 +107,7 @@ def drop_unit3(v: Tuple[NoneType, NoneType, NoneType]) -> NoneType:
 
 
 def test_unit_void_comptime_pipeline() raises:
-    # Replaces legacy strata.void.type
+    # Replaces legacy mostra.void.type
     comptime workflow = (
         Unit[unit_sleep]
         | (Unit[unit_sleep] & Unit[unit_sleep] & Unit[unit_sleep])

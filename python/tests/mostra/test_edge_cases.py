@@ -1,4 +1,4 @@
-"""Comprehensive edge-case tests across all Strata v2 Python modules."""
+"""Comprehensive edge-case tests across all Mostra v2 Python modules."""
 
 from __future__ import annotations
 
@@ -12,8 +12,7 @@ import warnings
 from typing import TYPE_CHECKING, Any, cast
 
 import pytest
-
-from strata import (
+from mostra import (
     ArrowArray,
     ArrowCArrayProvider,
     BranchTask,
@@ -37,7 +36,7 @@ from strata import (
     has_gpu,
     map_stage,
     map_task,
-    mojo_strata,
+    mojo_mostra,
     native_arrow_float_linear,
     native_arrow_float_poly,
     native_arrow_int_linear,
@@ -308,7 +307,7 @@ def test_native_fused_chains_type_coercion_and_errors() -> None:
 
 
 def test_raw_pycapsule_directly_in_task_group_and_operators() -> None:
-    raw_cap = mojo_strata.make_int_linear_capsule(4, 3)
+    raw_cap = mojo_mostra.make_int_linear_capsule(4, 3)
 
     # Directly in TaskGroup without wrapping in native_stage(...)
     tg = TaskGroup(cast("Any", raw_cap))
@@ -759,31 +758,31 @@ def test_tracing_executor_reuse_and_diagrams_with_quotes_and_nesting() -> None:
 
 
 def test_c3_task_group_init_argument_validation() -> None:
-    # Calling mojo_strata.TaskGroup() with no args must raise TypeError, not SIGSEGV
+    # Calling mojo_mostra.TaskGroup() with no args must raise TypeError, not SIGSEGV
     with pytest.raises(TypeError):
-        cast("Any", mojo_strata.TaskGroup)()
+        cast("Any", mojo_mostra.TaskGroup)()
 
     # Passing both positional and keyword task must raise TypeError
     with pytest.raises(TypeError):
-        cast("Any", mojo_strata.TaskGroup)(_inc, task=_double)
+        cast("Any", mojo_mostra.TaskGroup)(_inc, task=_double)
 
     # Extra positional arguments alongside keyword task must raise TypeError
     with pytest.raises(TypeError):
-        cast("Any", mojo_strata.TaskGroup)(1, 2, task=_inc)
+        cast("Any", mojo_mostra.TaskGroup)(1, 2, task=_inc)
 
     # Unknown keyword argument must raise TypeError
     with pytest.raises(TypeError):
-        cast("Any", mojo_strata.TaskGroup)(wrong=_inc)
+        cast("Any", mojo_mostra.TaskGroup)(wrong=_inc)
 
     # Valid single positional or single keyword `task=` both work
     expected = 6
-    assert mojo_strata.TaskGroup(_inc).call(5) == expected
-    assert mojo_strata.TaskGroup(task=_inc).call(5) == expected
+    assert mojo_mostra.TaskGroup(_inc).call(5) == expected
+    assert mojo_mostra.TaskGroup(task=_inc).call(5) == expected
 
 
 def test_c4_capsule_gc_during_active_exception_preserves_exception() -> None:
     def _raise_with_local_capsule() -> None:
-        cap = mojo_strata.make_int_linear_capsule(3, 5)
+        cap = mojo_mostra.make_int_linear_capsule(3, 5)
         assert cap is not None
         msg = "active_exc_must_survive"
         raise RuntimeError(msg)
@@ -793,7 +792,7 @@ def test_c4_capsule_gc_during_active_exception_preserves_exception() -> None:
 
     # C-level error path decref'ing a temporary capsule while PyErr_Occurred() is set
     with pytest.raises(TypeError):
-        int(cast("Any", mojo_strata.make_int_linear_capsule(2, 1)))
+        int(cast("Any", mojo_mostra.make_int_linear_capsule(2, 1)))
 
 
 def test_c5_timeout_and_retry_nan_inf_validation() -> None:
@@ -976,19 +975,19 @@ def test_h3_native_bool_rejection_int64_overflow_and_mode_validation() -> None:
 
     # bool must also be rejected when constructing native_int_linear / capsule
     with pytest.raises(TypeError):
-        mojo_strata.native_int_linear(flag_true, 0, "bad")
+        mojo_mostra.native_int_linear(flag_true, 0, "bad")
     with pytest.raises(TypeError):
-        mojo_strata.make_int_linear_capsule(flag_true, 0)
+        mojo_mostra.make_int_linear_capsule(flag_true, 0)
 
     # Int64 arithmetic overflow must raise OverflowError, not silently wrap around
     big_val = 1 << 62
     with pytest.raises(OverflowError):
         native_int_linear(scale=2, bias=0, name="ovf")(big_val)
     with pytest.raises(OverflowError):
-        native_stage(mojo_strata.make_int_linear_capsule(2, 0))(big_val)
+        native_stage(mojo_mostra.make_int_linear_capsule(2, 0))(big_val)
 
     # TaskGroup.with_task must reject invalid _mode values and booleans
-    raw_tg = mojo_strata.TaskGroup(_inc)
+    raw_tg = mojo_mostra.TaskGroup(_inc)
     with pytest.raises(ValueError, match="mode"):
         raw_tg.with_task(_double, cast("Any", 99))
     with pytest.raises((TypeError, ValueError)):
@@ -996,15 +995,15 @@ def test_h3_native_bool_rejection_int64_overflow_and_mode_validation() -> None:
 
 
 def test_h4_raw_native_stage_and_pycapsule_in_combinators_and_executors() -> None:
-    raw_ns = mojo_strata.native_int_linear(3, 1, "raw_ns")
-    raw_cap = mojo_strata.make_int_linear_capsule(4, 2)
+    raw_ns = mojo_mostra.native_int_linear(3, 1, "raw_ns")
+    raw_cap = mojo_mostra.make_int_linear_capsule(4, 2)
 
     class _Provider:
         scale: int = 5
         bias: int = 1
 
         def as_native_capsule(self) -> object:
-            return mojo_strata.make_int_linear_capsule(self.scale, self.bias)
+            return mojo_mostra.make_int_linear_capsule(self.scale, self.bias)
 
     provider = _Provider()
 
@@ -1305,26 +1304,26 @@ def test_wave2_from_tasks_is_pure_native_and_map_list() -> None:
     assert hybrid_chain.inner.is_pure_native() is False
 
     # TaskGroup.from_tasks serial & parallel + validation
-    tg_ser = mojo_strata.TaskGroup.from_tasks([_inc, _double, _triple], 0)
+    tg_ser = mojo_mostra.TaskGroup.from_tasks([_inc, _double, _triple], 0)
     expected_ser = 36
     assert tg_ser.call(5) == expected_ser
-    tg_par = mojo_strata.TaskGroup.from_tasks([_inc, _double, _triple], 1)
+    tg_par = mojo_mostra.TaskGroup.from_tasks([_inc, _double, _triple], 1)
     assert tg_par.call(5) == (6, 10, 15)
 
     flag_true = True
     with pytest.raises(ValueError, match="at least one task"):
-        mojo_strata.TaskGroup.from_tasks([], 0)
+        mojo_mostra.TaskGroup.from_tasks([], 0)
     with pytest.raises(ValueError, match="mode"):
-        mojo_strata.TaskGroup.from_tasks([_inc], 99)
+        mojo_mostra.TaskGroup.from_tasks([_inc], 99)
     with pytest.raises(TypeError):
-        mojo_strata.TaskGroup.from_tasks([_inc], flag_true)
+        mojo_mostra.TaskGroup.from_tasks([_inc], flag_true)
 
     # GIL-free NativeStage.map_list and TaskGroup.map_list
     xs = list(range(32))
     expected_n1 = [x * 2 + 1 for x in xs]
     expected_chain = [(x * 2 + 1) * 3 - 2 for x in xs]
 
-    raw_ns = mojo_strata.native_int_linear(2, 1, "raw_n1")
+    raw_ns = mojo_mostra.native_int_linear(2, 1, "raw_n1")
     assert raw_ns.map_list(xs, 0) == expected_n1
     assert raw_ns.map_list(xs, 1) == expected_n1
     assert raw_ns.map_list(xs, 4) == expected_n1
@@ -1459,8 +1458,8 @@ def test_gpu_and_native_arrow_stages_and_fused_chains() -> None:
     # Custom C-ABI Arrow capsule (`make_arrow_float_linear_capsule`)
     use_gpu_true = True
     use_gpu_false = False
-    cap_gpu = mojo_strata.make_arrow_float_linear_capsule(4.0, -2.0, use_gpu_true)
-    cap_cpu = mojo_strata.make_arrow_float_linear_capsule(0.5, 1.0, use_gpu_false)
+    cap_gpu = mojo_mostra.make_arrow_float_linear_capsule(4.0, -2.0, use_gpu_true)
+    cap_cpu = mojo_mostra.make_arrow_float_linear_capsule(0.5, 1.0, use_gpu_false)
     s_cap = native_stage(cap_gpu, name="cap_gpu") | native_stage(
         cap_cpu, name="cap_cpu"
     )

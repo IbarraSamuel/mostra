@@ -426,7 +426,7 @@ struct RaisingParallel[
         if error_count > 0:
             var messages = List[String](capacity=error_count)
             for i in range(N):
-                if case .Some(msg) = errors[i]:
+                if case .some(msg) = errors[i]:
                     messages.append(msg)
             # Destroy only slots that succeeded; skip uninitialized slots from failed branches.
             comptime for i in range(N):

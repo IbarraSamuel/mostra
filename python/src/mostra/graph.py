@@ -3,7 +3,7 @@ from __future__ import annotations
 from enum import IntEnum
 from typing import TYPE_CHECKING, Any, Protocol, cast, overload, override
 
-from strata import mojo_strata
+from mostra import mojo_mostra
 
 if TYPE_CHECKING:
     from collections.abc import (
@@ -14,7 +14,7 @@ if TYPE_CHECKING:
         Iterator,
     )
 
-    from strata.introspect import GraphStats
+    from mostra.introspect import GraphStats
 
 
 class GroupMode(IntEnum):
@@ -39,40 +39,40 @@ type _Stage[I, O] = (
     | ParTaskGroup[I, O]
     | SerTaskGroup[I, O]
     | TaskGroup[I, O]
-    | mojo_strata.TaskGroup[I, O]
-    | mojo_strata.NativeStage[I, O]
+    | mojo_mostra.TaskGroup[I, O]
+    | mojo_mostra.NativeStage[I, O]
 )
 
 type _NonParStage[I, O] = (
     Task[I, O]
     | SerTaskGroup[I, O]
     | TaskGroup[I, O]
-    | mojo_strata.TaskGroup[I, O]
-    | mojo_strata.NativeStage[I, O]
+    | mojo_mostra.TaskGroup[I, O]
+    | mojo_mostra.NativeStage[I, O]
 )
 
 
-def _resolve_native(obj: object) -> mojo_strata.NativeStage[Any, Any] | None:
-    if isinstance(obj, mojo_strata.NativeStage):
+def _resolve_native(obj: object) -> mojo_mostra.NativeStage[Any, Any] | None:
+    if isinstance(obj, mojo_mostra.NativeStage):
         return obj
     inner_native = getattr(obj, "inner_native", None)
-    if isinstance(inner_native, mojo_strata.NativeStage):
+    if isinstance(inner_native, mojo_mostra.NativeStage):
         return inner_native
     as_capsule = getattr(obj, "as_native_capsule", None)
     if callable(as_capsule):
         cap = as_capsule()
         stage_name = getattr(obj, "__name__", None) or type(obj).__name__
-        return mojo_strata.native_from_capsule(cap, str(stage_name))
-    if not callable(obj) and not isinstance(obj, mojo_strata.TaskGroup):
+        return mojo_mostra.native_from_capsule(cap, str(stage_name))
+    if not callable(obj) and not isinstance(obj, mojo_mostra.TaskGroup):
         try:
-            return mojo_strata.native_from_capsule(obj, "native_capsule")
+            return mojo_mostra.native_from_capsule(obj, "native_capsule")
         except TypeError:
             return None
     return None
 
 
 def _invoke_stage[I, O](stage: Any, msg: I) -> O:  # ruff: ignore[any-type]
-    if isinstance(stage, mojo_strata.TaskGroup):
+    if isinstance(stage, mojo_mostra.TaskGroup):
         return cast("O", stage.call(msg))
     native = _resolve_native(stage)
     if native is not None:
@@ -88,10 +88,10 @@ def _try_native_map_list(
     native = _resolve_native(stage)
     if native is not None:
         return native.map_list(items, max_concurrency)
-    tg: mojo_strata.TaskGroup[Any, Any] | None = None
+    tg: mojo_mostra.TaskGroup[Any, Any] | None = None
     if isinstance(stage, _BaseTaskGroup):
-        tg = cast("mojo_strata.TaskGroup[Any, Any]", stage.inner)
-    elif isinstance(stage, mojo_strata.TaskGroup):
+        tg = cast("mojo_mostra.TaskGroup[Any, Any]", stage.inner)
+    elif isinstance(stage, mojo_mostra.TaskGroup):
         tg = stage
     if tg is not None and tg.is_pure_native():
         return tg.map_list(items, max_concurrency)
@@ -101,8 +101,8 @@ def _try_native_map_list(
 def _build_task_group(
     tasks: list[Any],
     mode: int,
-) -> mojo_strata.TaskGroup[Any, Any]:
-    return mojo_strata.TaskGroup.from_tasks(tasks, mode)
+) -> mojo_mostra.TaskGroup[Any, Any]:
+    return mojo_mostra.TaskGroup.from_tasks(tasks, mode)
 
 
 class _RuntimeHelpers:
@@ -120,7 +120,7 @@ _HELPERS = _RuntimeHelpers()
 
 def _get_graph_stats_fn() -> Callable[[object], GraphStats]:
     if _HELPERS.graph_stats is None:
-        from strata.introspect import (  # ruff: ignore[import-outside-top-level]
+        from mostra.introspect import (  # ruff: ignore[import-outside-top-level]
             graph_stats,
         )
 
@@ -130,7 +130,7 @@ def _get_graph_stats_fn() -> Callable[[object], GraphStats]:
 
 def _get_to_mermaid_fn() -> Callable[..., str]:
     if _HELPERS.to_mermaid is None:
-        from strata.introspect import (  # ruff: ignore[import-outside-top-level]
+        from mostra.introspect import (  # ruff: ignore[import-outside-top-level]
             to_mermaid,
         )
 
@@ -140,7 +140,7 @@ def _get_to_mermaid_fn() -> Callable[..., str]:
 
 def _get_to_dot_fn() -> Callable[..., str]:
     if _HELPERS.to_dot is None:
-        from strata.introspect import to_dot  # ruff: ignore[import-outside-top-level]
+        from mostra.introspect import to_dot  # ruff: ignore[import-outside-top-level]
 
         _HELPERS.to_dot = to_dot
     return _HELPERS.to_dot
@@ -148,7 +148,7 @@ def _get_to_dot_fn() -> Callable[..., str]:
 
 def _get_map_stage_fn() -> Callable[..., list[Any]]:
     if _HELPERS.map_stage is None:
-        from strata.streaming import map_stage  # ruff: ignore[import-outside-top-level]
+        from mostra.streaming import map_stage  # ruff: ignore[import-outside-top-level]
 
         _HELPERS.map_stage = map_stage
     return _HELPERS.map_stage
@@ -156,7 +156,7 @@ def _get_map_stage_fn() -> Callable[..., list[Any]]:
 
 def _get_stream_stage_fn() -> Callable[..., Iterator[Any]]:
     if _HELPERS.stream_stage is None:
-        from strata.streaming import (  # ruff: ignore[import-outside-top-level]
+        from mostra.streaming import (  # ruff: ignore[import-outside-top-level]
             stream_stage,
         )
 
@@ -166,7 +166,7 @@ def _get_stream_stage_fn() -> Callable[..., Iterator[Any]]:
 
 def _get_arun_fn() -> Callable[..., Any]:
     if _HELPERS.arun is None:
-        from strata.async_support import arun  # ruff: ignore[import-outside-top-level]
+        from mostra.async_support import arun  # ruff: ignore[import-outside-top-level]
 
         _HELPERS.arun = arun
     return _HELPERS.arun
@@ -174,7 +174,7 @@ def _get_arun_fn() -> Callable[..., Any]:
 
 def _get_astream_stage_fn() -> Callable[..., AsyncIterator[Any]]:
     if _HELPERS.astream_stage is None:
-        from strata.streaming import (  # ruff: ignore[import-outside-top-level]
+        from mostra.streaming import (  # ruff: ignore[import-outside-top-level]
             astream_stage,
         )
 
@@ -184,31 +184,31 @@ def _get_astream_stage_fn() -> Callable[..., AsyncIterator[Any]]:
 
 def _unwrap_target[I, O](
     other: _Stage[I, O],
-) -> Task[I, O] | mojo_strata.TaskGroup[I, O] | mojo_strata.NativeStage[I, O]:
+) -> Task[I, O] | mojo_mostra.TaskGroup[I, O] | mojo_mostra.NativeStage[I, O]:
     if isinstance(other, _BaseTaskGroup):
-        return cast("mojo_strata.TaskGroup[I, O]", other.inner)
-    if isinstance(other, mojo_strata.NativeStage):
+        return cast("mojo_mostra.TaskGroup[I, O]", other.inner)
+    if isinstance(other, mojo_mostra.NativeStage):
         return other
     inner_native = getattr(other, "inner_native", None)
-    if isinstance(inner_native, mojo_strata.NativeStage):
-        return cast("mojo_strata.NativeStage[I, O]", inner_native)
+    if isinstance(inner_native, mojo_mostra.NativeStage):
+        return cast("mojo_mostra.NativeStage[I, O]", inner_native)
     as_capsule = getattr(other, "as_native_capsule", None)
     if callable(as_capsule):
         cap = as_capsule()
         stage_name = getattr(other, "__name__", None) or type(other).__name__
         return cast(
-            "mojo_strata.NativeStage[I, O]",
-            mojo_strata.native_from_capsule(cap, str(stage_name)),
+            "mojo_mostra.NativeStage[I, O]",
+            mojo_mostra.native_from_capsule(cap, str(stage_name)),
         )
     return other
 
 
 class _BaseTaskGroup[I, O]:
-    """Shared base wrapper around an immutable `mojo_strata.TaskGroup`."""
+    """Shared base wrapper around an immutable `mojo_mostra.TaskGroup`."""
 
-    inner: mojo_strata.TaskGroup[I, O]
+    inner: mojo_mostra.TaskGroup[I, O]
 
-    def __init__(self, task: mojo_strata.TaskGroup[I, O]) -> None:
+    def __init__(self, task: mojo_mostra.TaskGroup[I, O]) -> None:
         self.inner = task
 
     def __call__(self, msg: I, /) -> O:
@@ -243,7 +243,7 @@ class _BaseTaskGroup[I, O]:
         """
         return _get_to_mermaid_fn()(self, direction=direction)
 
-    def to_dot(self, *, name: str = "Strata", direction: str = "LR") -> str:
+    def to_dot(self, *, name: str = "Mostra", direction: str = "LR") -> str:
         """Render this pipeline topology as Graphviz DOT.
 
         Parameters
@@ -379,7 +379,7 @@ class SerTaskGroup[I, O](_BaseTaskGroup[I, O]):
         next_inner = self.inner.with_task(target, GroupMode.PARALLEL.value)
         return ParTaskGroup(
             cast(
-                "mojo_strata.TaskGroup[I, tuple[object, ...]]",
+                "mojo_mostra.TaskGroup[I, tuple[object, ...]]",
                 cast("object", next_inner),
             )
         )
@@ -429,7 +429,7 @@ class ParTaskGroup[I, O](_BaseTaskGroup[I, O]):
         next_inner = self.inner.with_task(target, GroupMode.PARALLEL.value)
         return ParTaskGroup(
             cast(
-                "mojo_strata.TaskGroup[I, tuple[object, ...]]",
+                "mojo_mostra.TaskGroup[I, tuple[object, ...]]",
                 cast("object", next_inner),
             )
         )
@@ -444,7 +444,7 @@ class TaskGroup[I, O](_BaseTaskGroup[I, O]):
 
     def __init__(self, task: _Stage[I, O]) -> None:
         target = _unwrap_target(task)
-        super().__init__(mojo_strata.TaskGroup(task=target))
+        super().__init__(mojo_mostra.TaskGroup(task=target))
 
     @overload
     def __and__[*Os](
@@ -459,7 +459,7 @@ class TaskGroup[I, O](_BaseTaskGroup[I, O]):
         next_inner = self.inner.with_task(target, GroupMode.PARALLEL.value)
         return ParTaskGroup(
             cast(
-                "mojo_strata.TaskGroup[I, tuple[object, ...]]",
+                "mojo_mostra.TaskGroup[I, tuple[object, ...]]",
                 cast("object", next_inner),
             )
         )
