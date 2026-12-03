@@ -308,39 +308,55 @@ def test_four_level_deep_nesting_no_deadlock() raises:
         assert_equal(Int(nctx.acc.load()), 288)
 
 
+struct _NoWaveBarrierCtx:
+    var done: Atomic[Int64]
+    var wave1_progress: Atomic[Int64]
+    var straggler_saw_wave1: Atomic[Int64]
+
+    def __init__(out self):
+        self.done = Atomic[Int64](0)
+        self.wave1_progress = Atomic[Int64](0)
+        self.straggler_saw_wave1 = Atomic[Int64](0)
+
+
 def _straggler_range(
     start: Int, end: Int, raw_ctx: OpaquePointer[MutUntrackedOrigin]
 ):
-    var done = raw_ctx.unsafe_bitcast[Atomic[Int64]]()
+    var ctx = raw_ctx.unsafe_bitcast[_NoWaveBarrierCtx]()
     for i in range(start, end):
-        if i == 0 or i == 4 or i == 8:
-            # 3 straggler items across 4 workers
-            sleep(0.06)
-        else:
-            sleep(0.002)
-        _ = done[].fetch_add[ordering=Ordering.relaxed](1)
+        if i == 0:
+            # Hold chunk 0 (wave 0) until at least one chunk past the first
+            # 4-worker wave (i >= 4) completes. A wave barrier of size 4 would
+            # prevent chunks 4..11 from starting until chunk 0 returns.
+            var deadline = perf_counter_ns() + 2_000_000_000
+            while perf_counter_ns() < deadline:
+                if ctx[].wave1_progress.load[ordering=Ordering.acquire]() > 0:
+                    ctx[].straggler_saw_wave1.store[ordering=Ordering.release](
+                        1
+                    )
+                    break
+                sleep(0.0005)
+        elif i >= 4:
+            _ = ctx[].wave1_progress.fetch_add[ordering=Ordering.release](1)
+        _ = ctx[].done.fetch_add[ordering=Ordering.relaxed](1)
 
 
 def test_parallel_for_max_workers_no_wave_barrier() raises:
     var pool = WorkStealingPool(4)
-    var done = Atomic[Int64](0)
+    var ctx = _NoWaveBarrierCtx()
     var raw = (
-        Pointer(to=done)
+        Pointer(to=ctx)
         .unsafe_bitcast[NoneType]()
         .unsafe_origin_cast[MutUntrackedOrigin]()
     )
 
-    var t0 = perf_counter_ns()
-    # 12 chunks of size 1 across 4 workers; items 0, 4, 8 sleep 60ms each.
-    # Dynamic work-pulling runs all 3 stragglers concurrently while the 4th
-    # worker clears the fast 2ms chunks -> ~65ms total.
-    # A wave barrier of size 4 would serialize the 3 stragglers across 3 waves
-    # (~180ms+).
+    # 12 chunks of size 1 across 4 workers; chunk 0 waits until a chunk with
+    # index >= 4 completes. Dynamic work-pulling allows other workers to pull
+    # past wave 0 immediately without waiting on chunk 0.
     pool.parallel_for[_straggler_range](12, 1, raw, max_workers=4)
-    var elapsed_ms = Float64(perf_counter_ns() - t0) / 1_000_000.0
 
-    assert_equal(Int(done.load()), 12)
-    assert_true(elapsed_ms < 140.0)
+    assert_equal(Int(ctx.done.load()), 12)
+    assert_equal(Int(ctx.straggler_saw_wave1.load()), 1)
 
 
 def _sum_range(
