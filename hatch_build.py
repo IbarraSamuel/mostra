@@ -214,19 +214,11 @@ class CustomBuildHook(BuildHookInterface[BuilderConfig]):
 
         platform_tag = _detect_platform_tag()
 
-        python_tag = next(
-            (
-                tag
-                for tag in sys_tags()
-                if tag.interpreter.startswith("cp") and tag.abi.startswith("cp")
-            ),
-            None,
-        )
-        if python_tag is None:
-            msg = "Could not determine the active CPython wheel tag"
-            raise RuntimeError(msg)
-
-        build_data["tag"] = f"{python_tag.interpreter}-{python_tag.abi}-{platform_tag}"
+        # `mojo_mostra.so` resolves all CPython symbols dynamically at load time
+        # (zero libpython linkage) and implements a dual-ABI shim covering both
+        # GIL and PEP 703 free-threaded builds (3.13+ / 3.13t+), matching
+        # `mojo-compiler`'s `py3-none-<platform>` wheel convention.
+        build_data["tag"] = f"py3-none-{platform_tag}"
         build_data["pure_python"] = False
 
         project_root = Path(self.root)

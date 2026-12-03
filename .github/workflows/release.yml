@@ -77,13 +77,9 @@ jobs:
           if-no-files-found: error
 
   build-wheels-macos:
-    name: Build wheel (macos-arm64, py${{ matrix.python-version }})
+    name: Build & test wheel (macos-arm64, py3-none)
     needs: [verify-version]
     runs-on: macos-15
-    strategy:
-      fail-fast: false
-      matrix:
-        python-version: ["3.13", "3.14"]
     env:
       MACOSX_DEPLOYMENT_TARGET: "13.0"
     steps:
@@ -91,22 +87,23 @@ jobs:
 
       - uses: astral-sh/setup-uv@v5
         with:
-          python-version: ${{ matrix.python-version }}
+          python-version: "3.13"
 
       - name: Install build dependencies
         run: |
-          uv venv --python "${{ matrix.python-version }}" .build-venv
+          uv venv --python 3.13 .build-venv
           uv pip install --python .build-venv/bin/python \
             --extra-index-url https://whl.modular.com/nightly/simple/ \
             --index-strategy unsafe-best-match \
             --prerelease=allow \
             "hatchling>=1.26" packaging "mojo-compiler>=1.3.0.dev2026120205,<2.0.0"
 
-      - name: Build wheel
+      - name: Build dual-ABI py3-none wheel
         run: |
           uv build --wheel --no-build-isolation \
             --python .build-venv/bin/python \
             --out-dir dist/
+          test -f dist/*-py3-none-*.whl
 
       - name: Inspect wheel and Mach-O linkage
         run: |
@@ -123,30 +120,43 @@ jobs:
           otool -L /tmp/inspect-wheel/mostra/mojo_mostra.so
           otool -l /tmp/inspect-wheel/mostra/mojo_mostra.so | grep -A3 LC_RPATH
 
-      - name: Test installed wheel in isolated venv
+      - name: Test installed wheel across Python 3.13-3.15t
         run: |
-          uv venv --python "${{ matrix.python-version }}" /tmp/test-venv
-          uv pip install --python /tmp/test-venv/bin/python \
-            --extra-index-url https://whl.modular.com/nightly/simple/ \
-            --index-strategy unsafe-best-match \
-            --prerelease=allow \
-            dist/*.whl pytest
-          (cd /tmp && /tmp/test-venv/bin/pytest -o pythonpath= "$GITHUB_WORKSPACE/python/tests")
+          for pyver in 3.13 3.13t 3.14 3.14t 3.15 3.15t; do
+            echo "=== Testing wheel on Python ${pyver} ==="
+            venv="/tmp/test-venv-${pyver}"
+            uv venv --python "${pyver}" "${venv}"
+            uv pip install --python "${venv}/bin/python" \
+              --extra-index-url https://whl.modular.com/nightly/simple/ \
+              --index-strategy unsafe-best-match \
+              --prerelease=allow \
+              dist/*.whl pytest
+            PY_VER="${pyver}" "${venv}/bin/python" - <<'PY'
+          import os, mostra
+          info = mostra.runtime_info()
+          print("RuntimeInfo:", info)
+          expect_no_gil = os.environ["PY_VER"].endswith("t")
+          assert info.gil_enabled is (not expect_no_gil), (
+              f"Expected gil_enabled={not expect_no_gil} for {os.environ['PY_VER']}, got {info}"
+          )
+          PY
+            (cd /tmp && PATH="${venv}/bin:$PATH" "${venv}/bin/pytest" -o pythonpath= "$GITHUB_WORKSPACE/python/tests")
+            rm -rf "${venv}"
+          done
 
       - uses: actions/upload-artifact@v4
         with:
-          name: wheel-macos-arm64-py${{ matrix.python-version }}
+          name: wheel-macos-arm64
           path: dist/*.whl
           if-no-files-found: error
 
   build-wheels-linux:
-    name: Build wheel (${{ matrix.target.name }}, py${{ matrix.python-version }})
+    name: Build & test wheel (${{ matrix.target.name }}, py3-none)
     needs: [verify-version]
     runs-on: ${{ matrix.target.runs-on }}
     strategy:
       fail-fast: false
       matrix:
-        python-version: ["3.13", "3.14"]
         target:
           - name: linux-x86_64
             runs-on: ubuntu-24.04
@@ -160,22 +170,23 @@ jobs:
 
       - uses: astral-sh/setup-uv@v5
         with:
-          python-version: ${{ matrix.python-version }}
+          python-version: "3.13"
 
       - name: Install build dependencies
         run: |
-          uv venv --python "${{ matrix.python-version }}" .build-venv
+          uv venv --python 3.13 .build-venv
           uv pip install --python .build-venv/bin/python \
             --extra-index-url https://whl.modular.com/nightly/simple/ \
             --index-strategy unsafe-best-match \
             --prerelease=allow \
             "hatchling>=1.26" packaging "mojo-compiler>=1.3.0.dev2026120205,<2.0.0"
 
-      - name: Build wheel
+      - name: Build dual-ABI py3-none wheel
         run: |
           uv build --wheel --no-build-isolation \
             --python .build-venv/bin/python \
             --out-dir dist/
+          test -f dist/*-py3-none-*.whl
 
       - name: Inspect wheel and ELF linkage
         run: |
@@ -207,19 +218,33 @@ jobs:
           PY
           readelf -d /tmp/inspect-wheel/mostra/mojo_mostra.so | grep -E "NEEDED|RPATH|RUNPATH"
 
-      - name: Test installed wheel in isolated venv
+      - name: Test installed wheel across Python 3.13-3.15t
         run: |
-          uv venv --python "${{ matrix.python-version }}" /tmp/test-venv
-          uv pip install --python /tmp/test-venv/bin/python \
-            --extra-index-url https://whl.modular.com/nightly/simple/ \
-            --index-strategy unsafe-best-match \
-            --prerelease=allow \
-            dist/*.whl pytest
-          (cd /tmp && /tmp/test-venv/bin/pytest -o pythonpath= "$GITHUB_WORKSPACE/python/tests")
+          for pyver in 3.13 3.13t 3.14 3.14t 3.15 3.15t; do
+            echo "=== Testing wheel on Python ${pyver} ==="
+            venv="/tmp/test-venv-${pyver}"
+            uv venv --python "${pyver}" "${venv}"
+            uv pip install --python "${venv}/bin/python" \
+              --extra-index-url https://whl.modular.com/nightly/simple/ \
+              --index-strategy unsafe-best-match \
+              --prerelease=allow \
+              dist/*.whl pytest
+            PY_VER="${pyver}" "${venv}/bin/python" - <<'PY'
+          import os, mostra
+          info = mostra.runtime_info()
+          print("RuntimeInfo:", info)
+          expect_no_gil = os.environ["PY_VER"].endswith("t")
+          assert info.gil_enabled is (not expect_no_gil), (
+              f"Expected gil_enabled={not expect_no_gil} for {os.environ['PY_VER']}, got {info}"
+          )
+          PY
+            (cd /tmp && PATH="${venv}/bin:$PATH" "${venv}/bin/pytest" -o pythonpath= "$GITHUB_WORKSPACE/python/tests")
+            rm -rf "${venv}"
+          done
 
       - uses: actions/upload-artifact@v4
         with:
-          name: wheel-${{ matrix.target.name }}-py${{ matrix.python-version }}
+          name: wheel-${{ matrix.target.name }}
           path: dist/*.whl
           if-no-files-found: error
 
