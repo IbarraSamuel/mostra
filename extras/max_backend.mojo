@@ -3,6 +3,10 @@
 Kept outside `src/` so the core `mostra` package remains strictly `std`-only and
 builds cleanly in environments without MAX installed. Import via
 `from extras.max_backend import MaxDeviceExecutor` with `-I <project_root>`.
+
+Uses Modular's optional MAX SDK (`max.algorithm`, `max.gpu.host`). Portions of
+MAX are governed by the MAX License (https://www.modular.com/legal/max-license)
+and the Apache License 2.0 with LLVM Exceptions; see `NOTICE` for details.
 """
 
 from max.algorithm import parallelize

@@ -4,6 +4,12 @@ Provides a zero-allocation stack-task `WorkStealingPool` with per-worker
 128-byte padded Chase-Lev deques, an MPMC injector queue, xorshift64* victim
 stealing, help-first `fork_join`, binary-split / bounded dynamic-pull
 `parallel_for`, and TLS-propagated cooperative `CancelToken`.
+
+Algorithm references:
+- David Chase & Yossi Lev, "Dynamic Circular Work-Stealing Deque" (SPAA 2005).
+- Nhat Minh Le, Antoniu Pop, Albert Cohen, & Francesco Zappa Nardelli,
+  "Correct and Efficient Work-Stealing for Weak Memory Models" (PPoPP 2013).
+- George Marsaglia (2003) / Sebastiano Vigna (2016), xorshift64* PRNG.
 """
 
 from .os_sync import OsMutex, OsParker, OsThread, OsTlsKey, cpu_relax, os_yield

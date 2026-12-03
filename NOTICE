@@ -1,0 +1,76 @@
+Mostra
+Copyright 2026 Samuel Ibarra
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+================================================================================
+Modular Platform (Mojo & Optional MAX SDK)
+================================================================================
+
+Mostra is built with Mojo and optionally integrates with Modular's MAX SDK
+(`mostra[max]` extra / `pixi -e max`, `extras/max_backend.mojo`, and
+`python/src/interop/python_gpu_interop.mojo`).
+
+- Mojo (`mojo-compiler`, `mojo`, and the Mojo standard library):
+  Copyright Modular Inc. Licensed under the Apache License, Version 2.0 with
+  LLVM Exceptions (https://llvm.org/LICENSE.txt).
+
+- MAX (`max`, optional dependency for GPU acceleration and `MaxDeviceExecutor`):
+  Copyright Modular Inc., a Qualcomm Company. Portions of the MAX SDK and its
+  binary distributions are licensed under the MAX License
+  (https://www.modular.com/legal/max-license); the remainder of the open-source
+  MAX components are licensed under the Apache License, Version 2.0 with LLVM
+  Exceptions.
+
+  Mostra's source repository and default CPU package do not bundle MAX binaries.
+  If you install the optional `max` dependency or redistribute an application
+  or binary wheel containing MAX components, your use and redistribution of
+  those MAX portions remain subject to the MAX License (including its
+  requirement to provide a human-readable copy of the MAX License terms with
+  distributed object code or applications).
+
+Mostra is an independent open-source project and is not affiliated with,
+endorsed by, approved by, or sponsored by Modular Inc. or Qualcomm. Modular,
+Mojo, and MAX are trademarks of Modular Inc.
+
+================================================================================
+Algorithms, Specifications & Ecosystem Credits
+================================================================================
+
+Mostra's runtime and interoperability modules implement the following published
+algorithms and open C-ABI specifications from scratch:
+
+1. Chase-Lev Work-Stealing Deque (`src/_internal/work_stealing.mojo`)
+   - David Chase and Yossi Lev, "Dynamic Circular Work-Stealing Deque,"
+     Proceedings of the 17th Annual ACM Symposium on Parallelism in Algorithms
+     and Architectures (SPAA '05), 2005.
+   - Nhat Minh Le, Antoniu Pop, Albert Cohen, and Francesco Zappa Nardelli,
+     "Correct and Efficient Work-Stealing for Weak Memory Models,"
+     Proceedings of the 18th ACM SIGPLAN Symposium on Principles and Practice
+     of Parallel Programming (PPoPP '13), 2013.
+
+2. xorshift64* PRNG (`src/_internal/work_stealing.mojo`)
+   - George Marsaglia, "Xorshift RNGs," Journal of Statistical Software, 2003.
+   - Sebastiano Vigna, "An Experimental Exploration of Marsaglia's xorshift
+     Generators, Scrambled," ACM Transactions on Mathematical Software, 2016.
+
+3. Apache Arrow C Data Interface (`src/interop/python_interop.mojo`)
+   - Implements the Apache Arrow C Data Interface (`ArrowSchema`, `ArrowArray`,
+     and `__arrow_c_array__` PyCapsule protocol).
+   - Copyright The Apache Software Foundation. Specification licensed under the
+     Apache License, Version 2.0 (https://arrow.apache.org/).
+
+4. DLPack (`src/interop/_py_buffer_dlpack.mojo`)
+   - Implements the DLPack v0.8 / v1.0 C-ABI structures (`DLTensor`,
+     `DLManagedTensor`, `DLManagedTensorVersioned`) and `__dlpack__` /
+     `__dlpack_device__` PyCapsule exchange protocol.
+   - Copyright DMLC / DLPack contributors. Specification licensed under the
+     Apache License, Version 2.0 (https://github.com/dmlc/dlpack).
+
+5. CPython C-API, Buffer Protocol & Free-Threaded Python ABI
+   (`src/interop/_py_abi.mojo`, `src/interop/_py_capi.mojo`,
+   `src/interop/_py_buffer_dlpack.mojo`, `python/src/mostra/jit.py`)
+   - Implements C-ABI interoperability with CPython's PEP 3118 / PEP 688 Buffer
+     Protocol, PEP 654 Exception Groups, and PEP 703 Free-Threaded CPython
+     (`Py_GIL_DISABLED` / `Py_MOD_GIL_NOT_USED`, authored by Sam Gross).
+   - Copyright Python Software Foundation (PSF License).

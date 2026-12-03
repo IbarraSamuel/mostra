@@ -268,6 +268,11 @@ uv run --no-sync ty check
 
 ---
 
-## License
+## License, Credits & Notices
 
-Licensed under the Apache License 2.0. See [LICENSE](LICENSE) for details.
+- **Mostra** is licensed under the **Apache License 2.0**. See [LICENSE](LICENSE) and [NOTICE](NOTICE) for full details.
+- **Modular (Mojo & optional MAX)**:
+  - Mostra uses **Mojo** (`mojo-compiler`, Apache License 2.0 with LLVM Exceptions).
+  - If you install the optional GPU/MAX extras (`mostra[max]` or `pixi -e max`), portions of Modular's **MAX SDK** and its binary distribution are governed by the [MAX License](https://www.modular.com/legal/max-license) (with open-source components under Apache License 2.0 with LLVM Exceptions). Mostra does not bundle MAX in its source repository or default CPU package; any redistribution that includes MAX remains subject to the MAX License.
+  - Mostra is an independent project and is not affiliated with, endorsed by, or sponsored by Modular Inc. or Qualcomm. Mojo and MAX are trademarks of Modular Inc.
+- **Credits & Standards**: Mostra's work-stealing runtime and zero-copy interop implement published algorithms and open standards from scratch, including the Chase-Lev work-stealing deque (Chase & Lev 2005; Lê et al. 2013), xorshift64\* (Marsaglia / Vigna), the Apache Arrow C Data Interface, DLPack, and CPython's Buffer Protocol / PEP 703 free-threaded ABI. Full citations and attributions are listed in [NOTICE](NOTICE).

@@ -143,3 +143,11 @@ print(tracer.format_report())
 - [Executors & Introspection Guide](../docs/executors-and-introspection.md)
 - [Mojo Pipelines Guide](../docs/mojo-pipelines.md)
 - [Design & Architecture (`DESIGN.md`)](../DESIGN.md)
+
+---
+
+## License & Notices
+
+Mostra is licensed under the Apache License 2.0 — see [LICENSE](../LICENSE) and [NOTICE](../NOTICE) for full third-party credits and citations.
+
+Optional GPU acceleration (`mostra[max]`) uses Modular's **MAX SDK**, portions of which are governed by the [MAX License](https://www.modular.com/legal/max-license) (with open-source Mojo and MAX components under the Apache License 2.0 with LLVM Exceptions). Mostra is an independent project and is not affiliated with or endorsed by Modular Inc. or Qualcomm.

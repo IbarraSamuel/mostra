@@ -1,4 +1,9 @@
-"""MAX GPU-accelerated Python interoperability extension entrypoint for `mojo_mostra`."""
+"""MAX GPU-accelerated Python interoperability extension entrypoint for `mojo_mostra`.
+
+Uses Modular's optional MAX SDK (`max.gpu`, `max.gpu.host`). Portions of MAX are
+governed by the MAX License (https://www.modular.com/legal/max-license) and the
+Apache License 2.0 with LLVM Exceptions; see `NOTICE` for details.
+"""
 
 from std.algorithm import vectorize
 from std.atomic import Atomic, Ordering
