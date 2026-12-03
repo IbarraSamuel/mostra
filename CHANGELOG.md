@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-03
+
 ### Added
 - **Lock-free Chase-Lev work-stealing runtime (`src/_internal/work_stealing.mojo`, `src/_internal/os_sync.mojo`)**: Pure-Mojo POSIX/OS synchronization, stack-allocated help-first `fork_join` (deadlock-free under arbitrary nesting), adaptive range-split `parallel_for`, and thread-local cooperative `CancelToken`.
 - **Pluggable zero-cost `Executor` architecture (`mostra.executors`, `extras.max_backend`)**: `WorkStealingExecutor` (new `DefaultExecutor`), `SequentialExecutor`, lock-free atomic slot-pulling `BoundedExecutor`, `TracingExecutor`, `AsyncRTExecutor`, and optional `MaxDeviceExecutor`.
@@ -16,10 +18,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **On-demand Mojo JIT (`@mojo_task`, `compile_mojo_stage`)**: Compiles inline Mojo functions or `.mojo` files (`int64`, `float64`, `arrow_float64`, `arrow_int64`) into disk-cached (`MOSTRA_CACHE_DIR`) dual-ABI (`Py_MOD_GIL_NOT_USED`) GIL-free stages.
 - **Dual-ABI free-threaded Python `3.13t` / `3.14t` / `3.15t` support (`src/interop/_py_abi.mojo`)**: Single `mojo_mostra.so` dynamically adapts to 16-byte GIL `PyObject` and 32-byte free-threaded `_PyObjectFT` layouts, calling `PyUnstable_Module_SetGIL(..., Py_MOD_GIL_NOT_USED)` so importing Mostra or using `@mojo_task` never re-enables the GIL.
 - **Backend benchmark suite (`examples/bench_backends.mojo`)**: `pixi run bench_backends` comparing `WorkStealingExecutor`, `AsyncRTExecutor`, `BoundedExecutor`, and `SequentialExecutor`.
+- **Attribution & Licensing (`NOTICE`)**: Added Apache-2.0 `NOTICE` file covering Modular Mojo/MAX license disclosures and third-party algorithm/specification credits.
 
 ### Changed
 - **Breaking (Mojo combinators)**: Replaced fixed-arity `Spread2..4` and `Zip2..3` with fully variadic `Spread` and `Zip` (`mostra.pipeline.combinators`, `mostra.pipeline.compt`).
 - Migrated all Mojo sync pipeline engines (`pipeline`, `compt`, `combinators`, `fallible`, `resilience`, `stateful`) and `mojo_mostra.so` onto `WorkStealingExecutor` / `WorkStealingPool` by default.
+- Emitted dual-ABI `py3-none-<platform>` wheels (`hatch_build.py`) tested in CI & Release across Python `3.13`, `3.13t`, `3.14`, `3.14t`, `3.15`, and `3.15t`.
 - Expanded `runtime_info()` to report `gpu_available`, `backend`, and `pool_workers`.
 - Rewrote `README.md` and `python/README.md` for approachable, benefit-driven onboarding while keeping detailed technical references in `docs/` and `DESIGN.md`.
 
@@ -37,5 +41,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Arrow C Data Interface columnar support and optional MAX GPU stage execution.
 - Portable Hatchling wheel build hook (`mojo_mostra.so`) and GitHub Actions CI/CD workflows for PyPI Trusted Publishing and GitHub Releases.
 
-[Unreleased]: https://github.com/IbarraSamuel/mostra/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/IbarraSamuel/mostra/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/IbarraSamuel/mostra/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/IbarraSamuel/mostra/releases/tag/v0.1.0
