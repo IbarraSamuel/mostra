@@ -33,26 +33,36 @@ Plus:
 
 ### Python
 
+Prebuilt dual-ABI wheels are published on [PyPI](https://pypi.org/project/mostra/) for **macOS ARM64**, **Linux x86_64**, and **Linux aarch64**. Because Mostra currently pins Modular's nightly compiler (`mojo-compiler==1.3.0.dev2026120205`, and `max-core==26.8.0.dev2026120205` for GPU), point `pip` or `uv` at Modular's nightly wheel index (no `--pre` flag needed):
+
 ```bash
 # Default install (fast multi-core CPU engine):
-pip install "git+https://github.com/IbarraSamuel/mostra.git"
+pip install mostra --extra-index-url https://whl.modular.com/nightly/simple/
 
-# Optional: add GPU acceleration:
-pip install "mostra[max] @ git+https://github.com/IbarraSamuel/mostra.git"
+# Optional: add GPU acceleration (Metal / CUDA / ROCm via MAX):
+pip install "mostra[max]" --extra-index-url https://whl.modular.com/nightly/simple/
 
-# Or with uv:
-uv add "mostra @ git+https://github.com/IbarraSamuel/mostra.git"
+# Or with uv (persists the Modular index into pyproject.toml):
+uv add --index https://whl.modular.com/nightly/simple/ mostra
+uv add --index https://whl.modular.com/nightly/simple/ "mostra[max]"
 ```
 
-Works on both standard Python (`3.13+`) and **free-threaded Python (`3.13t`, `3.14t`, `3.15t`)** out of the box.
+**How it works:**
+- Works on both standard Python (`3.13+`) and **free-threaded Python (`3.13t`, `3.14t`, `3.15t`)** out of the box (including `mostra[max]`).
+- Prebuilt PyPI wheels stay lightweight and MAX-free; when `mostra[max]` is installed, Mostra automatically compiles and caches a dual-ABI GPU plugin for your host accelerator under `~/.cache/mostra/gpu/` (or `$MOSTRA_CACHE_DIR/gpu/`) on the first `has_gpu()`, `runtime_info()`, or `gpu_arrow_*` call. Subsequent runs load from cache automatically.
+- Verify your install at any time with:
+
+```bash
+python -c "import mostra; print(mostra.runtime_info())"
+```
 
 ### Mojo
 
 ```bash
 git clone https://github.com/IbarraSamuel/mostra.git
 cd mostra
-pixi install          # default (fast multi-core CPU)
-pixi install -e max   # optional: with GPU support
+pixi install          # default (fast multi-core CPU, mojo-compiler==1.3.0.dev2026120205)
+pixi install -e max   # optional: with GPU support (max-core==26.8.0.dev2026120205)
 ```
 
 ---

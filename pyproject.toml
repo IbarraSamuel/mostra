@@ -1,6 +1,6 @@
 [project]
 name = "mostra"
-version = "0.2.0"
+version = "0.2.1"
 description = "Series/Parallel Runner on top of mojo asyncrt"
 readme = "README.md"
 license = "Apache-2.0"
@@ -31,7 +31,7 @@ classifiers = [
     "Typing :: Typed",
 ]
 dependencies = [
-    "mojo-compiler>=1.3.0.dev2026120205,<2.0.0",
+    "mojo-compiler==1.3.0.dev2026120205",
 ]
 
 [project.urls]
@@ -42,17 +42,17 @@ Changelog = "https://github.com/IbarraSamuel/mostra/blob/main/CHANGELOG.md"
 
 [project.optional-dependencies]
 mojo = [
-    "mojo>=1.3.0.dev2026120205,<2.0.0",
+    "mojo==1.3.0.dev2026120205",
 ]
 max = [
-    "max>=26.0.0",
+    "max-core==26.8.0.dev2026120205",
 ]
 
 [build-system]
 requires = [
     "hatchling>=1.26",
     "packaging",
-    "mojo-compiler>=1.3.0.dev2026120205,<2.0.0",
+    "mojo-compiler==1.3.0.dev2026120205",
 ]
 build-backend = "hatchling.build"
 
@@ -170,38 +170,38 @@ authors = ["Samuel Ibarra <ing.samuelibarra@gmail.com>"]
 channels = ["https://prefix.dev/max-nightly", "https://prefix.dev/conda-forge"]
 name = "mostra"
 platforms = ["linux-64", "osx-arm64"]
-version = "0.2.0"
+version = "0.2.1"
 preview = ["pixi-build"]
 channel-priority = "disabled"
 
 [tool.pixi.package]
 name = "mostra"
-version = "0.2.0"
+version = "0.2.1"
 description = "Series/Parallel Runner on top of mojo asyncrt"
 
 [tool.pixi.package.build]
 backend = { name = "pixi-build-mojo", version = "0.*" }
 
 [tool.pixi.package.host-dependencies]
-mojo-compiler = "<=2.0.0"
+mojo-compiler = "==1.3.0.dev2026120205"
 
 [tool.pixi.package.build-dependencies]
-mojo-compiler = "<=2.0.0"
+mojo-compiler = "==1.3.0.dev2026120205"
 
 [tool.pixi.package.run-dependencies]
-mojo-compiler = "<=2.0.0"
+mojo-compiler = "==1.3.0.dev2026120205"
 
 [tool.pixi.feature.core.dependencies]
-mojo-compiler = "<=2.0.0"
+mojo-compiler = "==1.3.0.dev2026120205"
 
 [tool.pixi.feature.mojo-tools.dependencies]
-mojo = "<=2.0.0"
+mojo = "==1.3.0.dev2026120205"
 
 [tool.pixi.feature.mojo-tools.tasks]
 format = "mojo format src/ tests/ examples/ extras/ python/src/interop/"
 
 [tool.pixi.feature.max-gpu.dependencies]
-max = "*"
+max-core = "==26.8.0.dev2026120205"
 
 [tool.pixi.feature.max-gpu.tasks]
 test_gpu = { cmd = "mojo -I .. test_gpu_pipeline.mojo", cwd = "tests", depends-on = [
@@ -216,7 +216,7 @@ all = { features = ["core", "mojo-tools", "max-gpu"], no-default-feature = true,
 
 [tool.pixi.feature.core.tasks]
 build_package = "mojo precompile src/ -o package/mostra.mojoc"
-build_mojo_python = "python -c \"import os, subprocess, sys; gpu = os.path.isfile(os.path.join(os.environ.get('CONDA_PREFIX', ''), 'lib', 'mojo', 'max.mojoc')); entry = 'python/src/interop/python_gpu_interop.mojo' if gpu else 'python/src/interop/python_cpu_interop.mojo'; cmd = ['mojo', 'build', '-I', '.', entry, '--emit', 'shared-lib', '-o', 'python/src/mostra/mojo_mostra.so']; sys.exit(subprocess.call(cmd))\""
+build_mojo_python = "python -c \"import os, subprocess, sys; gpu = os.path.isfile(os.path.join(os.environ.get('CONDA_PREFIX', ''), 'lib', 'mojo', 'max.mojoc')); entry = 'python/src/interop/python_gpu_interop.mojo' if gpu else 'python/src/interop/python_cpu_interop.mojo'; cmd = ['mojo', 'build', '-I', '.', '-I', 'python/src/interop', entry, '--emit', 'shared-lib', '-o', 'python/src/mostra/mojo_mostra.so']; sys.exit(subprocess.call(cmd))\""
 build_all = { depends-on = ["build_package", "build_mojo_python"] }
 
 generic_pipeline_example = { cmd = "mojo -I package examples/generic_pipeline.mojo", depends-on = [

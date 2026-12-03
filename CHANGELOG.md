@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-03
+
+### Added
+- **On-demand cached MAX GPU backend plugin (`python/src/mostra/_gpu_plugin.py`, `python/src/interop/python_gpu_plugin.mojo`)**: Prebuilt PyPI CPU wheels now automatically detect installed MAX Mojo libraries (`mostra[max]` / `max-core`), compile a dual-ABI GPU plugin once for the host accelerator (cached under `~/.cache/mostra/gpu/` or `$MOSTRA_CACHE_DIR/gpu/`), and register its C-ABI callbacks via a `mostra.gpu_backend.v1` PyCapsule while keeping PyPI wheels MAX-free and PEP 703 free-threaded (`3.13t`–`3.15t`) compatible.
+
+### Changed
+- **Pinned Modular nightly versions across `uv`, `pixi`, and CI/release workflows**: Pinned `mojo-compiler==1.3.0.dev2026120205`, `mojo==1.3.0.dev2026120205`, and switched the `max` extra and Pixi `max-gpu` feature to `max-core==26.8.0.dev2026120205` (`py3-none` wheels, eliminating dependency conflicts, removing the need for `--pre`, and enabling GPU support on free-threaded Python `3.13t`–`3.15t`).
+- **Active-venv Mojo binary discovery for GPU plugin**: `_gpu_plugin.py` checks the active Python environment (`sys.executable` sibling / `modular/bin/mojo`) before falling back to `PATH`.
+- **Installation docs (`README.md`, `python/README.md`)**: Updated installation instructions to PyPI `pip` / `uv` commands with Modular's nightly index and documented how `mostra[max]` GPU plugin caching works.
+
 ## [0.2.0] - 2026-12-03
 
 ### Added
@@ -41,6 +51,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Arrow C Data Interface columnar support and optional MAX GPU stage execution.
 - Portable Hatchling wheel build hook (`mojo_mostra.so`) and GitHub Actions CI/CD workflows for PyPI Trusted Publishing and GitHub Releases.
 
-[Unreleased]: https://github.com/IbarraSamuel/mostra/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/IbarraSamuel/mostra/compare/v0.2.1...HEAD
+[0.2.1]: https://github.com/IbarraSamuel/mostra/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/IbarraSamuel/mostra/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/IbarraSamuel/mostra/releases/tag/v0.1.0

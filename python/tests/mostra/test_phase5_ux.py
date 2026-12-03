@@ -884,3 +884,12 @@ def test_gpu_long_chain_and_device_dlpack() -> None:
             rel=1e-4,
             abs=1e-4,
         )
+
+
+def test_gpu_backend_registration_consistency() -> None:
+    avail = has_gpu()
+    registered = mostra.mojo_mostra._is_gpu_backend_registered()  # ruff: ignore[private-member-access]
+    if avail:
+        assert registered is True
+    with pytest.raises(Exception, match="PyCapsule"):
+        mostra.mojo_mostra._register_gpu_backend_capsule("not-a-capsule")  # ruff: ignore[private-member-access]

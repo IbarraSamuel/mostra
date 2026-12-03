@@ -524,6 +524,30 @@ comptime _GpuDlpackChainFn = def(
 ) thin abi("C") -> Int32
 """Callback signature for device-resident GPU Arrow/DLPack chain execution (zero host staging)."""
 
+comptime _GPU_BACKEND_CAPSULE_NAME = StaticString("mostra.gpu_backend.v1")
+"""PyCapsule name for dynamically loaded MAX GPU backend plugins."""
+
+
+@fieldwise_init
+struct _GpuBackendDescriptor(Copyable, Defaultable, Movable):
+    """C-ABI descriptor exported by a dynamically loaded MAX GPU backend plugin."""
+
+    var has_accel: Bool
+    var float_chain_fn: _GpuFloatChainFn
+    var int_linear_fn: _GpuIntLinearFn
+    var float_linear_buf_fn: _GpuFloatLinearBufFn
+    var dlpack_chain_fn: Optional[_GpuDlpackChainFn]
+    var copy_to_host_fn: Optional[_DevCopyToHostFn]
+
+    def __init__(out self):
+        """Initialize a disabled GPU backend descriptor."""
+        self.has_accel = False
+        self.float_chain_fn = _dummy_gpu_float_chain
+        self.int_linear_fn = _dummy_gpu_int_linear
+        self.float_linear_buf_fn = _dummy_gpu_float_linear_buf
+        self.dlpack_chain_fn = None
+        self.copy_to_host_fn = None
+
 
 def _dummy_gpu_float_chain(
     ops_base: Pointer[_NativeOp, ImmUntrackedOrigin],
@@ -635,6 +659,7 @@ struct _PyCapiCache(Movable):
     var py_float_type: PyTypeObjectPtr
     var registered_types: Array[PyTypeObjectPtr, 4]
     var arrow_wrapper_fn: PyObjectPtr
+    var gpu_backend_registered: Bool
     var has_gpu_backend: Bool
     var gpu_float_chain_fn: _GpuFloatChainFn
     var gpu_int_linear_fn: _GpuIntLinearFn
@@ -723,6 +748,7 @@ struct _PyCapiCache(Movable):
                 self.gil_disabled = False
 
         self.arrow_wrapper_fn = PyObjectPtr()
+        self.gpu_backend_registered = False
         self.has_gpu_backend = False
         self.gpu_float_chain_fn = _dummy_gpu_float_chain
         self.gpu_int_linear_fn = _dummy_gpu_int_linear

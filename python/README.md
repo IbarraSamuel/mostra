@@ -22,16 +22,24 @@ Powered by a fast compiled Mojo engine that works out of the box on **both stand
 
 ## Installation
 
+Prebuilt dual-ABI wheels are published on [PyPI](https://pypi.org/project/mostra/) for **macOS ARM64**, **Linux x86_64**, and **Linux aarch64**. Because Mostra currently pins Modular's nightly compiler (`mojo-compiler==1.3.0.dev2026120205`, and `max-core==26.8.0.dev2026120205` for GPU), point `pip` or `uv` at Modular's nightly wheel index (no `--pre` flag needed):
+
 ```bash
 # Default (fast multi-core CPU engine):
-pip install "git+https://github.com/IbarraSamuel/mostra.git"
+pip install mostra --extra-index-url https://whl.modular.com/nightly/simple/
 
-# Optional: add GPU acceleration (MAX runtime):
-pip install "mostra[max] @ git+https://github.com/IbarraSamuel/mostra.git"
+# Optional: add GPU acceleration (Metal / CUDA / ROCm via MAX):
+pip install "mostra[max]" --extra-index-url https://whl.modular.com/nightly/simple/
 
-# Or with uv:
-uv add "mostra @ git+https://github.com/IbarraSamuel/mostra.git"
+# Or with uv (persists the Modular index into pyproject.toml):
+uv add --index https://whl.modular.com/nightly/simple/ mostra
+uv add --index https://whl.modular.com/nightly/simple/ "mostra[max]"
 ```
+
+**Notes:**
+- Works on both standard Python (`3.13+`) and **free-threaded Python (`3.13t`, `3.14t`, `3.15t`)** (including `mostra[max]`).
+- Prebuilt PyPI wheels remain MAX-free; when `mostra[max]` is installed, Mostra automatically compiles and caches a dual-ABI GPU plugin under `~/.cache/mostra/gpu/` (or `$MOSTRA_CACHE_DIR/gpu/`) on first `has_gpu()`, `runtime_info()`, or `gpu_arrow_*` call.
+- Verify your install with `python -c "import mostra; print(mostra.runtime_info())"`.
 
 ---
 

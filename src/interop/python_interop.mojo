@@ -107,7 +107,9 @@ from ._py_capi import (
     _DevCopyToHostFn as _CAPI_DevCopyToHostFn,
     _DevReleaseFn as _CAPI_DevReleaseFn,
     _DevRetainFn as _CAPI_DevRetainFn,
+    _GPU_BACKEND_CAPSULE_NAME,
     _GPU_BLOCK_SIZE as _CAPI_GPU_BLOCK_SIZE,
+    _GpuBackendDescriptor,
     _GpuDeviceBufferDesc as _CAPI_GpuDeviceBufferDesc,
     _GpuDlpackChainFn as _CAPI_GpuDlpackChainFn,
     _GpuFloatChainFn as _CAPI_GpuFloatChainFn,
@@ -4907,6 +4909,7 @@ def _register_gpu_backend(
     """
     try:
         var cache = _CAPI_CACHE.get_or_create_ptr()
+        cache[].gpu_backend_registered = True
         cache[].has_gpu_backend = has_accel
         cache[].gpu_float_chain_fn = float_chain_fn
         cache[].gpu_int_linear_fn = int_linear_fn
@@ -4920,6 +4923,55 @@ def _register_gpu_backend(
         cache[].gpu_copy_to_host_fn = copy_to_host_fn
     except:
         pass
+
+
+def _is_gpu_backend_registered() raises -> PythonObject:
+    """Return `True` if a MAX GPU backend has been registered with `mojo_mostra`.
+
+    Returns:
+        Python `bool` indicating whether a GPU backend has been registered.
+
+    Raises:
+        Error if Python bool construction fails.
+    """
+    var registered = False
+    try:
+        var cache = _CAPI_CACHE.get_or_create_ptr()
+        registered = cache[].gpu_backend_registered
+    except:
+        pass
+    return PythonObject(registered)
+
+
+def _register_gpu_backend_capsule(
+    capsule_obj: PythonObject,
+) raises -> PythonObject:
+    """Register a dynamically loaded MAX GPU backend from a `mostra.gpu_backend.v1` PyCapsule.
+
+    Args:
+        capsule_obj: PyCapsule named `"mostra.gpu_backend.v1"` pointing to a
+            `_GpuBackendDescriptor`.
+
+    Returns:
+        Python `bool` indicating whether a supported GPU accelerator is active.
+
+    Raises:
+        Error if the capsule is invalid or registration fails.
+    """
+    ref cpython = Python().cpython()
+    var raw_ptr = cpython.PyCapsule_GetPointer(
+        capsule_obj._obj_ptr, String(_GPU_BACKEND_CAPSULE_NAME)
+    )
+    var desc_ptr = raw_ptr.unsafe_bitcast[_GpuBackendDescriptor]()
+    _register_gpu_backend(
+        desc_ptr[].has_accel,
+        desc_ptr[].float_chain_fn,
+        desc_ptr[].int_linear_fn,
+        desc_ptr[].float_linear_buf_fn,
+        desc_ptr[].dlpack_chain_fn,
+        desc_ptr[].copy_to_host_fn,
+    )
+    return PythonObject(desc_ptr[].has_accel)
 
 
 def runtime_backend_info() raises -> PythonObject:
@@ -4966,6 +5018,22 @@ def _init_mojo_mostra_module() -> PythonObject:
                 "has_gpu",
                 _METH_NOARGS,
                 "Return True if a supported GPU accelerator is available.",
+            )
+        )
+        mod_methods.append(
+            _make_cfunc_def(
+                _wrap_fn_0[_is_gpu_backend_registered],
+                "_is_gpu_backend_registered",
+                _METH_NOARGS,
+                "Return True if a MAX GPU backend has been registered.",
+            )
+        )
+        mod_methods.append(
+            _make_cfunc_def(
+                _wrap_fn_1[_register_gpu_backend_capsule],
+                "_register_gpu_backend_capsule",
+                _METH_O,
+                "Register a dynamically loaded mostra.gpu_backend.v1 PyCapsule.",
             )
         )
         mod_methods.append(

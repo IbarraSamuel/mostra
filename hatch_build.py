@@ -256,6 +256,8 @@ class CustomBuildHook(BuildHookInterface[BuilderConfig]):
             *target_flags,
             "-I",
             str(project_root),
+            "-I",
+            str(project_root / "python" / "src" / "interop"),
             str(entry),
             "--emit",
             "shared-lib",
@@ -287,6 +289,24 @@ class CustomBuildHook(BuildHookInterface[BuilderConfig]):
         force_include = build_data.setdefault("force_include", {})
         if isinstance(force_include, dict):
             force_include[str(output)] = "mostra/mojo_mostra.so"
+            if version != "editable":
+                # Bundle pure-Mojo Apache-2.0 GPU plugin sources (zero MAX
+                # binaries) so prebuilt CPU wheels auto-enable GPU support when
+                # `mostra[max]` / `max-core` is installed alongside them.
+                gpu_plugin_files = (
+                    "src/__init__.mojo",
+                    "src/_internal/__init__.mojo",
+                    "src/_internal/os_sync.mojo",
+                    "src/interop/__init__.mojo",
+                    "src/interop/_py_capi.mojo",
+                    "src/interop/_py_abi.mojo",
+                    "python/src/interop/python_gpu_backend.mojo",
+                    "python/src/interop/python_gpu_plugin.mojo",
+                )
+                for rel_path in gpu_plugin_files:
+                    src_file = project_root / rel_path
+                    if src_file.is_file():
+                        force_include[str(src_file)] = f"mostra/_gpu_src/{rel_path}"
 
     @override
     def finalize(

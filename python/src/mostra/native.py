@@ -18,6 +18,7 @@ from typing import (
 )
 
 from mostra import mojo_mostra
+from mostra._gpu_plugin import ensure_gpu_backend
 from mostra.graph import Combinable, Task
 
 if TYPE_CHECKING:
@@ -609,6 +610,8 @@ def native_arrow_int_linear(
     NativeTask[Any, ArrowArray[int]]
         Composable Arrow stage returning an `ArrowArray[int]`.
     """
+    if use_gpu:
+        ensure_gpu_backend()
     return NativeTask(mojo_mostra.native_arrow_int_linear(scale, bias, use_gpu, name))
 
 
@@ -637,6 +640,8 @@ def native_arrow_float_linear(
     NativeTask[Any, ArrowArray[float]]
         Composable Arrow stage returning an `ArrowArray[float]`.
     """
+    if use_gpu:
+        ensure_gpu_backend()
     return NativeTask(mojo_mostra.native_arrow_float_linear(scale, bias, use_gpu, name))
 
 
@@ -668,6 +673,8 @@ def native_arrow_float_poly(
     NativeTask[Any, ArrowArray[float]]
         Composable Arrow stage returning an `ArrowArray[float]`.
     """
+    if use_gpu:
+        ensure_gpu_backend()
     return NativeTask(mojo_mostra.native_arrow_float_poly(c0, c1, c2, use_gpu, name))
 
 
@@ -757,6 +764,7 @@ def has_gpu() -> bool:
     bool
         `True` if a supported GPU is present, otherwise `False`.
     """
+    ensure_gpu_backend()
     return bool(mojo_mostra.has_gpu())
 
 
