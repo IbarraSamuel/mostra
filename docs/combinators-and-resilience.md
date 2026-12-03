@@ -10,14 +10,14 @@ Mostra v2 ships a rich library of composable dataflow and fault-tolerance combin
 | :--- | :--- | :--- | :--- |
 | Identity | `T -> T` pass-through | `identity[T]()` / `Id[T]` | `identity()` / `IdTask` |
 | Projection | `Tuple[*Ts] -> Ts[Idx]` | `select[Idx, *Ts]()` / `Select` | `select(index)` / `SelectTask` |
-| Tuple Unpack | `Tuple[A, B, ...] -> O` | `spread(fn)` / `Spread2..4` | `@spread` / `SpreadTask` |
-| Parallel Product | `(I1, I2, ...) -> (O1, O2, ...)` | `zip_stages(s1, s2[, s3])` / `Zip2..3` | `zip_tasks(s1, s2, ...)` / `ZipTask` |
+| Tuple Unpack | `Tuple[A, B, ...] -> O` | `spread(fn)` / `Spread` | `@spread` / `SpreadTask` |
+| Parallel Product | `(I1, I2, ...) -> (O1, O2, ...)` | `zip_stages(s1, s2, ...)` / `Zip` | `zip_tasks(s1, s2, ...)` / `ZipTask` |
 | Dynamic Parallel Map | `List[I] -> List[O]` | `map_stage(s, max_concurrency=0)` / `Map` | `map_task(s, max_concurrency=0)` / `MapTask` |
 | Bounded Stream Map | Windowed `O(max_in_flight)` sink | `stream_map(s, items, max_in_flight, sink)` | `pipe.stream(...)` / `pipe.astream(...)` |
 | Conditional Branch | Route `I -> O` by predicate | `branch(pred, on_true, on_false)` | `branch(pred, on_true, on_false)` |
 | Retry | Retry with exponential backoff | `retry(stage, max_attempts, backoff_secs, backoff_multiplier)` | `retry(stage, max_attempts, backoff, backoff_multiplier, retry_on)` |
 | Fallback | Run secondary if primary fails | `fallback(primary, secondary)` | `fallback(primary, secondary, catch)` |
-| Timeout | Wall-clock deadline guard | `timeout(stage, timeout_secs)` *(cooperative)* | `timeout(stage, seconds)` *(preemptive thread / asyncio)* |
+| Timeout | Wall-clock deadline guard | `timeout(stage, timeout_secs)` *(cooperative `CancelToken`)* | `timeout(stage, seconds)` *(preemptive thread / asyncio)* |
 | Recover | Bridge `FallibleStage` → `ComposableStage` | `recover(stage, handler)` | *(use `fallback`)* |
 
 ---
@@ -94,7 +94,7 @@ assert pipe(9) == "v=9"
 
 ---
 
-### Spread (`spread` / `Spread2`–`Spread4` / `SpreadTask`)
+### Spread (`spread` / `Spread` / `SpreadTask`)
 
 Unpacks a tuple emitted by `&` or `zip_*` into positional arguments of a multi-argument function, eliminating boilerplate tuple-indexing glue.
 
@@ -112,12 +112,12 @@ def main():
     var f1 = Fn(a)
     var f2 = Fn(b)
     var f3 = Fn(c)
-    var merge = spread(combine3)  # Spread3: Tuple[Int, Int, Int] -> Int
+    var merge = spread(combine3)  # Spread: Tuple[Int, Int, Int] -> Int
     var pipe = (f1 & f2 & f3) | merge
     print(pipe(4))  # 5 + 8 + 12 = 25
 ```
 
-> **Compile-time variant:** `mostra.pipeline.compt` provides zero-sized `Spread2[fn]`, `Spread3[fn]`, and `Spread4[fn]` compatible with `comptime_run` and `to_mermaid()`.
+> **Compile-time variant:** `mostra.pipeline.compt` provides zero-sized variadic `Spread[fn]` compatible with `comptime_run` (arities 1–8) and `to_mermaid()`.
 
 **Python:**
 ```python
@@ -359,7 +359,7 @@ assert safe_parse("abc") == 0
 
 Guards a stage against exceeding a wall-clock deadline.
 
-- **Mojo (`mostra.pipeline.resilience.timeout`)**: Cooperative post-execution check — measures elapsed monotonic nanoseconds around `inner(arg)` and raises `Error` if `elapsed_ns > timeout_ns`. (Mojo's `TaskGroup` does not preemptively kill running tasks.)
+- **Mojo (`mostra.pipeline.resilience.timeout`)**: Cooperative TLS deadline & `CancelToken` propagation — constructs a `CancelToken.with_deadline_ns(...)` (or honors a tighter enclosing token) and installs it into thread-local storage via `push_cancel_token` / `pop_cancel_token` around `inner`. Nested `Retry` (checked before each attempt and during sliced `<= 5 ms` backoff sleeps), `Fallback` (refusing to mask cancellation or timeout errors), `WorkStealingPool.parallel_for` (default `abort_on_cancel=True`), and raising stages polling `current_cancel_token()` observe the active token cooperatively and abort early; `WorkStealingExecutor.parallel_for` and `BoundedExecutor.parallel_for` propagate the TLS `CancelToken` to worker threads without skipping chunks (`abort_on_cancel=False`) so infallible `Map` / `ParSpanStage` output slots are always initialized, and elapsed nanoseconds are also checked on completion.
 - **Python (`mostra.timeout`)**: Enforces a wall-clock `TimeoutError` using a lazily-initialized isolated daemon `ThreadPoolExecutor` in sync mode (avoiding per-call thread creation and preventing deadlocks with `stream`/`map` pools), or `asyncio.wait_for` inside `arun(...)`.
 
 **Mojo:**
@@ -426,7 +426,7 @@ def main():
 - **`zip_tasks` (Python)**: Requires at least 1 stage and validates `len(input) == len(stages)` up front, raising `ValueError` on mismatch.
 - **`retry`**: `max_attempts <= 0` clamps to `1` (no retries); exponential backoff caps at 24 hours (`86_400.0`s). Python rejects non-finite `backoff` / `backoff_multiplier` with `ValueError` and immediately re-raises exceptions not matching `retry_on`.
 - **`fallback`**: `secondary` is called only if `primary` raises (and matches `catch` in Python).
-- **`timeout`**: Mojo performs a cooperative post-execution deadline check (`timeout_secs <= 0` clamps to `0`); Python enforces preemptive deadlines via an isolated daemon thread pool in sync mode or `asyncio.wait_for` in `arun` (raising `ValueError` if `seconds <= 0` or non-finite).
+- **`timeout`**: Mojo installs a cooperative TLS `CancelToken` deadline propagated into nested `Retry`, `Fallback`, `WorkStealingPool.parallel_for` (`abort_on_cancel=True`), and worker threads (`WorkStealingExecutor` / `BoundedExecutor` propagate the TLS token with `abort_on_cancel=False` so infallible `List(unsafe_uninit_length=n)` buffers stay fully initialized while raising stages can poll `current_cancel_token()`; `timeout_secs <= 0` clamps to `0`); Python enforces preemptive deadlines via an isolated daemon thread pool in sync mode or `asyncio.wait_for` in `arun` (raising `ValueError` if `seconds <= 0` or non-finite).
 - **`recover` (Mojo)**: Invokes `handler(input, error_message)` only when the wrapped `FallibleStage` raises.
 
 For internal work-stealing, executor pool isolation, and numeric clamping details, see [DESIGN.md](../DESIGN.md).

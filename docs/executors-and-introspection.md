@@ -8,16 +8,18 @@ Mostra v2 separates **what** a pipeline computes (graph topology) from **how** i
 
 ### Built-In Executors
 
-| Executor | Mojo (`mostra.executors`) | Python (`mostra`) | Behavior |
+| Executor | Mojo (`mostra.executors` / `extras`) | Python (`mostra`) | Behavior |
 | :--- | :--- | :--- | :--- |
-| `AsyncRTExecutor` | Default (`IS_PARALLEL = True`) | Default (`pipeline(x)`) | Unbounded parallel dispatch on Mojo `TaskGroup` |
-| `SequentialExecutor` | `SequentialExecutor()` | `SequentialExecutor()` | Single-threaded deterministic execution (no `TaskGroup` calls) |
-| `BoundedExecutor` | `BoundedExecutor(max_workers=N)` | *(use `map_task(..., max_concurrency=N)` / `stream(..., max_in_flight=N)`)* | Parallel waves capped at `max_workers` tasks in flight |
-| `TracingExecutor` | `TracingExecutor[Inner]()` | `TracingExecutor(sequential=False)` | Captures per-stage monotonic nanosecond `TraceSpan`s |
+| `WorkStealingExecutor` | **Default** (`DefaultExecutor`, `IS_PARALLEL = True`) | Default (`pipeline(x)`) | Lock-free Chase-Lev work-stealing pool (`WorkStealingPool`) with help-first nested joins & cooperative `CancelToken` propagation |
+| `SequentialExecutor` | `SequentialExecutor()` | `SequentialExecutor()` | Single-threaded deterministic execution (comptime-safe, zero thread-pool overhead) |
+| `BoundedExecutor` | `BoundedExecutor(max_workers=N)` | *(use `map_task(..., max_concurrency=N)` / `stream(..., max_in_flight=N)`)* | Parallel execution capped at `max_workers` concurrent workers via lock-free atomic slot pulling (zero wave barriers) |
+| `TracingExecutor` | `TracingExecutor[Inner]()` | `TracingExecutor(sequential=False)` | Wraps any `Executor` (`WorkStealingExecutor` by default) to capture per-stage monotonic nanosecond `TraceSpan`s |
+| `AsyncRTExecutor` | `AsyncRTExecutor()` | — | Parallel execution adapter over `std.runtime._asyncrt.TaskGroup` |
+| `MaxDeviceExecutor` | `extras.max_backend.MaxDeviceExecutor()` | — | Optional MAX CPU `DeviceContext` backend via `max.algorithm.parallelize` (compile with `-I . -I package` in `-e max`) |
 
 ### Executing Mojo Pipelines with `run_with`
 
-Both runtime `mostra.pipeline` (borrowed & owned), `mostra.pipeline.combinators`, and compile-time `mostra.pipeline.compt` stages support `run_with(exec, arg)`:
+Both runtime `mostra.pipeline` (borrowed & owned), `mostra.pipeline.combinators`, `mostra.pipeline.fallible`, `mostra.stateful`, and compile-time `mostra.pipeline.compt` stages support `run_with(exec, arg)`:
 
 ```mojo
 from mostra.executors import (
@@ -25,6 +27,7 @@ from mostra.executors import (
     BoundedExecutor,
     SequentialExecutor,
     TracingExecutor,
+    WorkStealingExecutor,
 )
 from mostra.pipeline import Fn, run_with
 
@@ -44,23 +47,33 @@ def main():
     var seq = SequentialExecutor()
     print(run_with(seq, pipe, 4))  # 25
 
-    # 2. Wave-bounded concurrency (at most 2 parallel branches in flight at once)
+    # 2. Bounded concurrency (at most 2 concurrent workers via atomic slot pulling)
     var bounded = BoundedExecutor(max_workers=2)
     print(pipe.run_with(bounded, 4))  # 25
 
     # 3. Parallel tracing with lock-free per-branch timestamp capture
-    var tracer = TracingExecutor()  # wraps AsyncRTExecutor by default
+    var tracer = TracingExecutor()  # wraps DefaultExecutor (WorkStealingExecutor)
     print(pipe.run_with(tracer, 4))
     print(tracer.format_report())
     print("Total stage time (ns):", tracer.total_duration_ns())
     tracer.clear()
 
-    # 4. Compose TracingExecutor around SequentialExecutor or BoundedExecutor
+    # 4. Compose TracingExecutor around SequentialExecutor, BoundedExecutor, or WorkStealingExecutor
     var seq_tracer = TracingExecutor(SequentialExecutor())
     _ = pipe.run_with(seq_tracer, 4)
 
     var bounded_tracer = TracingExecutor(BoundedExecutor(2))
     _ = pipe.run_with(bounded_tracer, 4)
+```
+
+For optional MAX CPU runtime dispatch (`-e max` environment, compiled with `-I . -I package`), import `MaxDeviceExecutor` from `extras.max_backend` (kept outside `src/` so the core `mostra` package remains strictly `std`-only):
+
+```mojo
+from extras.max_backend import MaxDeviceExecutor
+
+# Compile with: pixi run -e max mojo -I . -I package my_app.mojo
+var max_exec = MaxDeviceExecutor()
+var out = pipe.run_with(max_exec, 4)
 ```
 
 For compile-time `mostra.pipeline.compt` pipelines, call `graph.run_with(exec, val)` directly — stage spans are automatically labeled with the real Mojo function names via `std.reflection.get_function_name`:
@@ -90,11 +103,30 @@ from mostra.executors import Executor
 struct CountingExecutor(Executor, Movable):
     comptime IS_PARALLEL: Bool = False
     comptime IS_TRACING: Bool = False  # default; set True to enable compile-time tracing paths
-    comptime IS_BOUNDED: Bool = False  # default; set True if concurrency_limit() bounds waves
+    comptime IS_BOUNDED: Bool = False  # default; set True if concurrency_limit() bounds workers
+    comptime SUPPORTS_CANCELLATION: Bool = False
     var stages_run: Int
 
     def __init__(out self):
         self.stages_run = 0
+
+    def fork_join[
+        N: Int,
+        branch_fn: def(Int, OpaquePointer[MutUntrackedOrigin]) thin -> None,
+    ](mut self, ctx: OpaquePointer[MutUntrackedOrigin]):
+        comptime for i in range(N):
+            branch_fn(i, ctx)
+
+    def parallel_for[
+        range_fn: def(Int, Int, OpaquePointer[MutUntrackedOrigin]) thin -> None,
+    ](
+        mut self,
+        total: Int,
+        grain_size: Int,
+        ctx: OpaquePointer[MutUntrackedOrigin],
+    ):
+        if total > 0:
+            range_fn(0, total, ctx)
 
     def concurrency_limit(self) -> Int:
         return 1
@@ -136,7 +168,7 @@ pipeline = (double & add_ten) | add_pair
 seq = SequentialExecutor()
 assert seq.run(pipeline, 5) == 25
 
-# Parallel instrumented execution (sequential=False uses Mojo TaskGroup)
+# Parallel instrumented execution (sequential=False uses Mojo native pool)
 tracer = TracingExecutor(sequential=False)
 assert tracer.run(pipeline, 5) == 25
 print(tracer.format_report())
@@ -160,14 +192,14 @@ Every `mostra.pipeline.compt` pipeline exposes zero-cost compile-time topology c
 - `to_dot()`: Renders a Graphviz `digraph Mostra` with `subgraph cluster_*` blocks for `group(...)`.
 
 ```mojo
-from mostra.pipeline.compt import F, Spread2, group
+from mostra.pipeline.compt import F, Spread, group
 
 def parse(x: Int) -> Int: return x + 1
 def left(x: Int) -> Int: return x * 2
 def right(x: Int) -> Int: return x * 3
 def merge(a: Int, b: Int) -> Int: return a + b
 
-comptime diamond = F[parse] | (F[left] & F[right]) | Spread2[merge]
+comptime diamond = F[parse] | (F[left] & F[right]) | Spread[merge]
 
 def main():
     comptime assert diamond.STAGE_COUNT == 4
@@ -186,7 +218,7 @@ flowchart LR
   n0 --> n1
   n2["right (SIMD[DType.int, 1&#93; -> SIMD[DType.int, 1&#93;)"]
   n0 --> n2
-  n3["_spread2_fn (std.builtin.tuple.Tuple[<unprintable>, {}&#93; -> SIMD[DType.int, 1&#93;)"]
+  n3["_spread_fn (std.builtin.tuple.Tuple[<unprintable>, {}&#93; -> SIMD[DType.int, 1&#93;)"]
   n1 --> n3
   n2 --> n3
 ```
@@ -224,9 +256,11 @@ Explicit `group(...)` wrappers render as visual `subgraph` (Mermaid) and `subgra
 
 ## Behavioral Notes
 
-- **`BoundedExecutor` (Mojo)**: `max_workers <= 0` clamps to `1` (sequential execution); `max_workers > branch_count` runs all branches in a single wave.
-- **`TracingExecutor` (Mojo & Python)**: Accumulates `TraceSpan`s across runs until `.clear()` is called, and composes around `AsyncRTExecutor`, `SequentialExecutor`, or `BoundedExecutor`. In Python, both `SequentialExecutor` and `TracingExecutor` also traverse nested combinators (`map_task`, `branch`, `retry`, `fallback`, `timeout`, `zip_tasks`, `group`).
+- **`WorkStealingExecutor` (`DefaultExecutor`)**: Uses a lazy global `WorkStealingPool` (`MOSTRA_NUM_THREADS` env var or `max(num_physical_cores(), 1)`) with Chase-Lev lock-free deques, help-first nested `fork_join`, adaptive binary range-splitting in `parallel_for`, and cooperative `CancelToken` propagation.
+- **`BoundedExecutor` (Mojo)**: `max_workers <= 0` clamps to `1` (sequential execution); uses lock-free atomic slot pulling (`fetch_add(1)`) across at most `min(max_workers, N)` dynamic workers with zero wave barriers so fast branches never wait behind stragglers.
+- **`TracingExecutor` (Mojo & Python)**: Accumulates `TraceSpan`s across runs until `.clear()` is called, wrapping `DefaultExecutor` (`WorkStealingExecutor`) by default or composing around `SequentialExecutor`, `BoundedExecutor`, `AsyncRTExecutor`, or `MaxDeviceExecutor`. In Python, both `SequentialExecutor` and `TracingExecutor` also traverse nested combinators (`map_task`, `branch`, `retry`, `fallback`, `timeout`, `zip_tasks`, `group`).
 - **Topology metrics & diagram escaping**: `MAX_PARALLEL_WIDTH` sums across `&` and takes `max` across `|`; `CRITICAL_DEPTH` sums across `|` and takes `max` across `&`. Special characters in stage names are escaped automatically in `to_mermaid()` and `to_dot()`, and invalid `direction` strings in Python raise `ValueError`.
+- **Comparing backends on your machine**: Run `pixi run bench_backends` ([`examples/bench_backends.mojo`](../examples/bench_backends.mojo)) to benchmark `WorkStealingExecutor`, `AsyncRTExecutor`, `BoundedExecutor`, and `SequentialExecutor` across fine-grained fan-outs, nested parallelism, and straggler workloads.
 
-For internal executor specialization and lock-free span recording details, see [DESIGN.md](../DESIGN.md).
+For internal executor specialization, benchmark results, and lock-free span recording details, see [DESIGN.md](../DESIGN.md).
 

@@ -1,55 +1,46 @@
 # Mostra (Python)
 
-Composable pipeline and parallel task-graph library for Python, backed by Mojo's multithreaded runtime (`mojo_mostra.so`).
+**Make your Python code run faster across every CPU core (and GPU) — by connecting steps with `|` and `&`.**
 
-- **`a | b` (Pipe / Sequence)**: Passes the output of `a` into `b`.
-- **`a & b` (Parallel Fan-Out)**: Runs `a` and `b` concurrently on the same input and returns a flat tuple `(out_a, out_b)`.
-- **`group(a & b)` (Explicit Nesting)**: Preserves nested tuple output (`group(a & b) & group(c & d)` -> `((o1, o2), (o3, o4))`).
+- **`a | b`** — run `a`, then pass the result to `b`.
+- **`a & b`** — run `a` and `b` at the same time on the same input, and get both answers back together.
+- **`group(a & b)`** — keep a pair grouped together instead of flattened.
+
+Powered by a fast compiled Mojo engine that works out of the box on **both standard Python (`3.13+`) and free-threaded Python (`3.13t`, `3.14t`, `3.15t`)**.
+
+---
+
+## Why Use Mostra in Python?
+
+- **~100× faster math on large arrays**: Process 1,000,000 numbers in ~1.6 ms instead of ~160 ms using fused multi-core Mojo stages.
+- **~2.5×–3× faster normal Python tasks**: On free-threaded Python (`3.13t–3.15t`), plain Python functions connected with `&` run across CPU cores simultaneously.
+- **Zero-copy interoperability**: Pass `array.array`, `memoryview`, NumPy, PyArrow, Polars, PyTorch, or JAX arrays directly without copying data.
+- **Drop-in `@mojo_task`**: Compile and cache small Mojo functions directly inside your Python scripts for full native speed.
+- **Built-in resilience & observability**: Retries, timeouts, fallbacks, bounded-memory streaming, timing reports, and automatic Mermaid/DOT diagrams.
+
+---
 
 ## Installation
 
-By default, Mostra only depends on **`mojo-compiler`**. You can optionally install the **`[mojo]`** extra (full Mojo toolchain including `mojo format`, debugger, and LSP) or the **`[max]`** extra (MAX GPU runtime for GPU-accelerated stages):
-
 ```bash
-# Minimal (only mojo-compiler):
-python -m pip install .
+# Default (fast multi-core CPU engine):
+pip install "git+https://github.com/IbarraSamuel/mostra.git"
 
-# With full Mojo tooling (includes mojo-compiler, formatter, debugger, LSP):
-python -m pip install ".[mojo]"
+# Optional: add GPU acceleration (MAX runtime):
+pip install "mostra[max] @ git+https://github.com/IbarraSamuel/mostra.git"
 
-# With MAX GPU acceleration (includes mojo-compiler + max.gpu runtime):
-python -m pip install ".[max]"
-
-# Or from Git with uv:
+# Or with uv:
 uv add "mostra @ git+https://github.com/IbarraSamuel/mostra.git"
-uv add "mostra[max] @ git+https://github.com/IbarraSamuel/mostra.git"
-```
-
-Installing compiles `mojo_mostra.so` automatically using `mojo-compiler` as a build dependency (and automatically enables MAX GPU kernel dispatch when `max` is installed in the environment; Linux requires glibc 2.34+).
-
-For local development (from the repository root):
-
-```bash
-# Minimal (mojo-compiler only):
-uv sync --no-install-project --group dev --group test
-uv run --no-build-isolation --reinstall-package mostra --group dev --group test pytest
-
-# Or with MAX GPU support enabled:
-uv sync --no-install-project --extra max --group dev --group test
-uv run --no-build-isolation --reinstall-package mostra --extra max --group dev --group test pytest
-
-uv run --group dev ruff check python/src python/tests
-uv run --group dev ty check python/src python/tests
 ```
 
 ---
 
-## Usage
+## Quick Examples
 
-### 1. Tasks, Operators & Immutability
+### 1. Run Steps Sequentially (`|`) and in Parallel (`&`)
 
 ```python
-from mostra import Combinable, group, spread, task
+from mostra import spread, task
 
 @task
 def parse_int(text: str) -> int:
@@ -65,89 +56,55 @@ def add_ten(x: int) -> int:
 
 @spread
 def merge(a: int, b: int) -> str:
-    return f"Branch 1: {a}, Branch 2: {b}"
+    return f"double={a}, plus_ten={b}"
 
 pipeline = parse_int | (double & add_ten) | merge
-print(pipeline("5"))  # "Branch 1: 10, Branch 2: 15"
-
-# Parallel fan-outs flatten associatively; wrap with `group(...)` for nested tuples:
-flat = (double & add_ten) & (double & add_ten)              # (10, 15, 10, 15)
-nested = group(double & add_ten) & group(double & add_ten)  # ((10, 15), (10, 15))
+print(pipeline("5"))  # "double=10, plus_ten=15"
 ```
 
-### 2. Combinators & Fault Tolerance
+**Real gain:** Clean, reusable workflows where parallel branches run at the same time across CPU cores automatically (with real multi-core speedup for normal Python code on `3.13t+`).
+
+---
+
+### 2. Speed Up Array Math ~100× (CPU or GPU)
 
 ```python
-from mostra import (
-    branch,
-    fallback,
-    identity,
-    map_task,
-    retry,
-    select,
-    task,
-    timeout,
-    zip_tasks,
-)
+from mostra import ArrowArray, native_arrow_float_linear, native_arrow_float_poly
 
-@task
-def inc(x: int) -> int:
-    return x + 1
-
-@task
-def dbl(x: int) -> int:
-    return x * 2
-
-assert (identity() & dbl)(7) == (7, 14)
-assert ((inc & dbl) | select(1))(5) == 10
-assert zip_tasks(inc, dbl)((3, 4)) == (4, 8)
-assert branch(lambda x: x % 2 == 0, dbl, inc)(4) == 8
-assert map_task(dbl, max_concurrency=4)([1, 2, 3, 4]) == [2, 4, 6, 8]
-
-safe = fallback(retry(timeout(inc, seconds=1.0), max_attempts=3, backoff=0.01), dbl)
-assert safe(10) == 11
+col = ArrowArray([1.0, 2.0, 3.0, 4.0])
+fast_pipe = native_arrow_float_linear(2.0, 1.0) | native_arrow_float_poly(1.0, 2.0, 3.0)
+out = fast_pipe(col)
+print(out.to_list())  # [34.0, 86.0, 162.0, 262.0]
 ```
 
-### 3. GIL-Free Native & GPU Stages (Scalars & Arrow Data)
+**Real gain:** Chained steps fuse into one multi-core pass over your data (~100× faster than Python loops on 1M numbers), and accept NumPy, `memoryview`, `array.array`, PyArrow, Polars, PyTorch, or JAX arrays without copying your data. Replace `native_arrow_*` with `gpu_arrow_*` to run fused on your GPU.
 
-Mix Python tasks with GIL-free Mojo scalar and Arrow columnar stages (including GPU-accelerated stages that accept and return Arrow-compatible `ArrowArray` objects implementing `__arrow_c_array__()`):
+---
+
+### 3. Write Custom Native Steps Right Inside Python (`@mojo_task`)
 
 ```python
-from mostra import (
-    ArrowArray,
-    gpu_arrow_float_linear,
-    gpu_arrow_float_poly,
-    native_cpu_work,
-    native_int_linear,
-    spread,
-    task,
-)
+from mostra import mojo_task
 
-scale = native_int_linear(scale=3, bias=1, name="scale")
-heavy = native_cpu_work(iterations=1_000_000, name="mix")
+@mojo_task(kind="int64")
+def triple_plus_two():
+    """
+    def triple_plus_two(x: Int64) -> Int64:
+        return x * 3 + 2
+    """
 
-@task
-def tag(x: int) -> str:
-    return f"item-{x}"
-
-@spread
-def format_row(scaled: int, label: str, digest: int) -> str:
-    return f"{label}: {scaled} ({digest})"
-
-hybrid = (scale & tag & heavy) | format_row
-print(hybrid(7))
-
-# Arrow columnar data processed on GPU in Mojo and returned as ArrowArray:
-gpu_pipe = gpu_arrow_float_linear(2.0, 1.0) | gpu_arrow_float_poly(1.0, 2.0, 3.0)
-col_out = gpu_pipe(ArrowArray([1.0, 2.0, 3.0, 4.0]))
-print(col_out.to_list())  # [34.0, 86.0, 162.0, 262.0]
+print(triple_plus_two.map([1, 2, 3, 4], max_in_flight=4))  # [5, 8, 11, 14]
 ```
 
-### 4. `async def` Tasks & Sliding-Window Streaming
+**Real gain:** Compiled and cached automatically — runs completely free of the Python GIL across all CPU cores even on standard Python.
+
+---
+
+### 4. Stream Large Workloads, Mix `async def`, & Add Fault Tolerance
 
 ```python
 import asyncio
-from mostra import async_task
+from mostra import TracingExecutor, async_task, fallback, retry, timeout
 
 @async_task
 async def fetch_a(x: int) -> int:
@@ -162,23 +119,15 @@ async def fetch_b(x: int) -> int:
 pipe = fetch_a & fetch_b
 print(asyncio.run(pipe.arun(5)))  # (6, 10)
 
-# Batch & bounded-backpressure streaming:
-results = pipeline.map(["1", "2", "3", "4"], max_in_flight=4)
-for item in pipeline.stream(["1", "2", "3", "4"], max_in_flight=4, ordered=False):
+# Safe retries + deadline + backup:
+safe = fallback(retry(timeout(pipeline, seconds=1.0), max_attempts=3), lambda _s: "fallback")
+
+# Stream lazily with bounded memory:
+for item in safe.stream(["1", "2", "3", "4"], max_in_flight=4, ordered=False):
     print(item)
-```
 
-### 5. Introspection, Diagrams & Tracing
-
-```python
-from mostra import SequentialExecutor, TracingExecutor
-
-print(pipeline.stats())        # GraphStats(stage_count=4, max_parallel_width=2, critical_depth=3)
-print(pipeline.to_mermaid())   # Mermaid flowchart
-print(pipeline.to_dot())       # Graphviz DOT
-
-assert SequentialExecutor().run(pipeline, "5") == "Branch 1: 10, Branch 2: 15"
-
+# Inspect structure and timings:
+print(pipeline.to_mermaid())
 tracer = TracingExecutor(sequential=False)
 _ = tracer.run(pipeline, "5")
 print(tracer.format_report())
@@ -186,10 +135,10 @@ print(tracer.format_report())
 
 ---
 
-## Further Reading
+## Technical Guides & Architecture
 
-- [Root Usage Guide (`README.md`)](../README.md)
-- [Python Hybrid, Async & Streaming Guide](../docs/python-hybrid-async-streaming.md)
+- [Root Quickstart (`README.md`)](../README.md)
+- [Python Hybrid, JIT, Zero-Copy & Streaming Guide](../docs/python-hybrid-async-streaming.md)
 - [Combinators & Resilience Guide](../docs/combinators-and-resilience.md)
 - [Executors & Introspection Guide](../docs/executors-and-introspection.md)
 - [Mojo Pipelines Guide](../docs/mojo-pipelines.md)

@@ -114,6 +114,51 @@ print(hybrid(5))
 
 Here `fused(5)` computes `3*5 + 1 = 16`, `2*16 - 4 = 28`, and `0.5*28 + 1.25 = 15.25` with automatic `int -> float` widening, while `hybrid` mixes a fused native chain, a Python `@task`, and `native_cpu_work` in parallel before unpacking all three outputs into `join`.
 
+### On-Demand Mojo JIT (`@mojo_task` & `compile_mojo_stage`)
+
+When you want custom GIL-free native speed without manually maintaining a Mojo extension project or build script, use `@mojo_task` or `compile_mojo_stage(...)`. Mostra compiles the Mojo code on first use with `mojo build --optimization-level 3 --emit shared-lib`, caches the resulting dual-ABI (`Py_MOD_GIL_NOT_USED`) shared library on disk under `MOSTRA_CACHE_DIR` (default `~/.cache/mostra/jit/`), and wraps its `"mostra.native_stage.v1"` capsule in a composable `NativeTask`.
+
+Supported ABI kinds: `"int64"` (default), `"float64"`, `"arrow_float64"`, and `"arrow_int64"`.
+
+```python
+from mostra import ArrowArray, compile_mojo_stage, mojo_task
+
+# 1. Decorator style: put Mojo code directly in the docstring (optionally fenced with ```mojo)
+@mojo_task(kind="float64")
+def fast_sigmoid():
+    """
+    def fast_sigmoid(x: Float64) -> Float64:
+        return x / (1.0 + abs(x))
+    """
+
+# 2. Arrow columnar JIT stage operating directly on contiguous Float64 pointers
+@mojo_task(kind="arrow_float64")
+def clamp_unit():
+    """
+    def clamp_unit(
+        in_ptr: UnsafePointer[Float64, ImmutAnyOrigin],
+        out_ptr: UnsafePointer[Float64, MutAnyOrigin],
+        length: Int64,
+    ):
+        for i in range(Int(length)):
+            var v = in_ptr[i]
+            out_ptr[i] = min(max(v, 0.0), 1.0)
+    """
+
+# 3. Direct call from a string or .mojo file path
+triple = compile_mojo_stage(
+    "def triple(x: Int64) -> Int64:\n    return x * 3\n",
+    kind="int64",
+)
+
+assert triple(7) == 21
+assert (fast_sigmoid & fast_sigmoid)(1.0) == (0.5, 0.5)
+assert clamp_unit(ArrowArray([-2.0, 0.5, 4.0])).to_list() == [0.0, 0.5, 1.0]
+```
+
+- **Disk caching**: Subsequent Python runs with the same source, `kind`, Mojo version, and target flags (`MOSTRA_TARGET_CPU` / `MOSTRA_TARGET_FEATURES`) load directly from the cached `.so` with zero recompilation.
+- **Free-threaded safe**: Every JIT-compiled module emits dual-ABI bindings and declares `Py_MOD_GIL_NOT_USED`, so `@mojo_task` never re-enables the GIL on `3.13t`/`3.14t`/`3.15t`.
+
 ### Writing Custom GIL-Free Mojo Stages (`mostra.native_stage.v1`)
 
 When you need custom native logic beyond the built-in stages, a Mojo extension module can export a `"mostra.native_stage.v1"` `PyCapsule` using `mostra.interop.native_abi`. Because callbacks run without the GIL across worker threads, they must be thread-safe and must not touch Python objects.
@@ -174,17 +219,50 @@ print(pipe(1.0))  # (0.5, 0.5)
 - Use `export_arrow_float_stage_capsule` and `export_arrow_int_stage_capsule` for columnar `(in_ptr, out_ptr, length, ctx) -> status` callbacks over Arrow-compatible data.
 - Python classes can also implement the `NativeCapsuleProvider` protocol (`def as_native_capsule(self) -> object`) so `native_stage(obj)` extracts the capsule automatically.
 
-### Arrow Columnar Data & GPU Execution (`ArrowArray`, `gpu_arrow_*`, `export_arrow_*`)
+### Zero-Copy Columnar Data (Buffer Protocol, DLPack & Arrow) & GPU Execution
 
-For high-throughput columnar and GPU workloads, Mostra supports **Arrow-like data** via the Apache Arrow C Data Interface PyCapsule protocol (`__arrow_c_array__`):
+For high-throughput columnar, NumPy/PyTorch/JAX, and GPU workloads, `mostra.ArrowArray` (backed by a contiguous Mojo `ArrowBuffer`) speaks **three zero-copy interchange standards** simultaneously:
 
-- **Inputs accepted**: `mostra.ArrowArray`, `pyarrow.Array`, `polars.Series`, `nanoarrow`, any object implementing `__arrow_c_array__()`, or 1D Python numeric sequences (`list`, `tuple`, `array.array`, `memoryview`).
-- **Outputs returned**: `mostra.ArrowArray` (backed by a contiguous Mojo buffer), which implements `__arrow_c_array__()`, `.to_list()`, `.to_pyarrow()`, `.dtype` (`"float64"` or `"int64"`), `.nbytes`, `.data_ptr()`, indexing, and slicing.
-- **Built-in GPU & CPU Arrow stages**:
-  - `gpu_arrow_float_linear(scale, bias)` / `native_arrow_float_linear(scale, bias, use_gpu=False)`
-  - `gpu_arrow_float_poly(c0, c1, c2)` / `native_arrow_float_poly(c0, c1, c2, use_gpu=False)`
-  - `gpu_arrow_int_linear(scale, bias)` / `native_arrow_int_linear(scale, bias, use_gpu=False)`
-  - Consecutive GPU float stages chained with `|` (`gpu_arrow_float_linear(...) | gpu_arrow_float_poly(...)`) automatically fuse on a single `DeviceContext` using ping-pong `DeviceBuffer`s — uploading to the GPU once and downloading back to host once.
+1. **PEP 3118 / PEP 688 Buffer Protocol (`__buffer__`, `ArrowArray.from_buffer`)**: Interoperate directly with `memoryview`, `array.array`, `numpy.ndarray`, and any 1D C-contiguous buffer provider without copying data.
+2. **DLPack v0.8 / v1.0 (`__dlpack__`, `__dlpack_device__`, `ArrowArray.from_dlpack`)**: Zero-copy tensor exchange with PyTorch (`torch.from_dlpack`), JAX, CuPy, and NumPy (`np.from_dlpack`).
+3. **Apache Arrow C Data Interface (`__arrow_c_array__`, `ArrowArray.from_arrow`)**: Zero-copy exchange with `pyarrow.Array`, `polars.Series`, and `nanoarrow`.
+
+```python
+import array
+from mostra import ArrowArray, native_arrow_float_linear, native_arrow_float_poly
+
+# Zero-copy ingest from standard Python buffer providers (array.array, memoryview, numpy.ndarray):
+raw = array.array("d", [1.0, 2.0, 3.0, 4.0])
+col = ArrowArray.from_buffer(raw)
+
+# Single-pass cache-tiled (4096) SIMD + multi-core WorkStealingPool chain:
+cpu_pipe = (
+    native_arrow_float_linear(scale=2.0, bias=1.0)
+    | native_arrow_float_poly(c0=1.0, c1=2.0, c2=3.0)
+)
+out = cpu_pipe(col)  # Also accepts `raw`, `memoryview(raw)`, or a NumPy array directly!
+assert out.to_list() == [34.0, 86.0, 162.0, 262.0]
+
+# Zero-copy export via PEP 3118 Buffer Protocol:
+mv = memoryview(out)
+assert list(mv) == [34.0, 86.0, 162.0, 262.0]
+mv.release()
+
+# Zero-copy export & round-trip via DLPack (__dlpack__ / __dlpack_device__):
+assert out.__dlpack_device__() == (1, 0)  # (kDLCPU, device_id=0)
+reimported = ArrowArray.from_dlpack(out)
+assert reimported.to_list() == [34.0, 86.0, 162.0, 262.0]
+
+# Zero-copy export via Apache Arrow C Data Interface:
+schema_cap, array_cap = out.__arrow_c_array__()
+```
+
+#### Built-In CPU SIMD & GPU Arrow Stages
+
+- **CPU SIMD + multi-core**: `native_arrow_float_linear(scale, bias)`, `native_arrow_float_poly(c0, c1, c2)`, and `native_arrow_int_linear(scale, bias)`. Consecutive stages fused across `|` execute in a single cache-tiled (`4096`-element) `std.algorithm.vectorize` pass across Mojo's `WorkStealingPool` (parallelizing above 16,384 elements) with zero intermediate buffers.
+- **GPU-accelerated (`[max]` extra)**: `gpu_arrow_float_linear(scale, bias)`, `gpu_arrow_float_poly(c0, c1, c2)`, and `gpu_arrow_int_linear(scale, bias)` (or pass `use_gpu=True` to `native_arrow_*`).
+  - Uses a **mutex-cached `DeviceContext`** and **pooled `DeviceBuffer`s** (`create_sub_buffer(0, n)`) so steady-state calls avoid repeated context initialization and device allocations.
+  - Consecutive GPU float stages chained with `|` fuse into a **single GPU kernel launch** with bulk host↔device DMA (one upload, one download), **device-resident DLPack fast paths**, and **`DeviceGraph` replay** on CUDA/HIP backends.
 
 ```python
 from mostra import (
@@ -202,9 +280,6 @@ pipe = gpu_arrow_float_linear(scale=2.0, bias=1.0) | gpu_arrow_float_poly(
 )
 out = pipe(col)
 assert out == [34.0, 86.0, 162.0, 262.0]
-
-# Export zero-copy Arrow C Data Interface PyCapsules ("arrow_schema", "arrow_array"):
-schema_cap, array_cap = out.__arrow_c_array__()
 ```
 
 #### Exporting a Custom GPU Arrow Stage (`export_arrow_float_stage_capsule`)
@@ -320,7 +395,9 @@ asyncio.run(main())
 
 Inside `arun(...)`, `@async_task` stages are awaited directly on your event loop while synchronous and native stages are automatically offloaded to worker threads so they never block the loop.
 
-### Free-Threaded Python (`3.13t+`) & Runtime Diagnostics
+### Free-Threaded Python (`3.13t` / `3.14t` / `3.15t`) & Runtime Diagnostics
+
+Mostra ships a **single dual-ABI `mojo_mostra.so`** that automatically detects at load time whether it is running on standard GIL CPython or a free-threaded PEP 703 build (`3.13t`, `3.14t`, `3.15t`) and declares `Py_MOD_GIL_NOT_USED` (for both `mojo_mostra` and `@mojo_task` JIT modules) so importing Mostra never re-enables the GIL.
 
 Inspect active interpreter and native capabilities with `is_gil_enabled()` and `runtime_info()`:
 
@@ -328,10 +405,19 @@ Inspect active interpreter and native capabilities with `is_gil_enabled()` and `
 from mostra import is_gil_enabled, runtime_info
 
 print(runtime_info())
-# RuntimeInfo(python_version='3.15.2', gil_enabled=True, native_gil_free=True, cpu_count=8)
+# RuntimeInfo(
+#     python_version='3.15.2',
+#     gil_enabled=False,
+#     native_gil_free=True,
+#     cpu_count=8,
+#     gpu_available=True,
+#     backend='work_stealing',
+#     pool_workers=8,
+# )
 ```
 
-On free-threaded CPython builds (`gil_enabled=False`), even pure-Python `&` branches run across cores simultaneously; on GIL-enabled builds (`gil_enabled=True`), `NativeTask` stages still achieve full multi-core parallelism.
+- On **free-threaded Python (`3.13t`/`3.14t`/`3.15t`, `gil_enabled=False`)**: Even ordinary pure-Python `@task` branches composed with `&` scale across CPU cores (**2.40×–2.99×** measured on 4-way CPU fan-outs), while `NativeTask`, `@mojo_task`, and columnar `ArrowArray` stages run with zero GIL-release overhead.
+- On **standard GIL Python (`gil_enabled=True`)**: `NativeTask`, `@mojo_task`, and columnar `ArrowArray`/Buffer/DLPack stages still achieve full multi-core parallelism and SIMD/GPU acceleration across Mojo's `WorkStealingPool`.
 
 ---
 

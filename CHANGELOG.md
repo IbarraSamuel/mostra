@@ -7,6 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Lock-free Chase-Lev work-stealing runtime (`src/_internal/work_stealing.mojo`, `src/_internal/os_sync.mojo`)**: Pure-Mojo POSIX/OS synchronization, stack-allocated help-first `fork_join` (deadlock-free under arbitrary nesting), adaptive range-split `parallel_for`, and thread-local cooperative `CancelToken`.
+- **Pluggable zero-cost `Executor` architecture (`mostra.executors`, `extras.max_backend`)**: `WorkStealingExecutor` (new `DefaultExecutor`), `SequentialExecutor`, lock-free atomic slot-pulling `BoundedExecutor`, `TracingExecutor`, `AsyncRTExecutor`, and optional `MaxDeviceExecutor`.
+- **Capturing Mojo closures (`mostra.pipeline.closures`)**: `stage(...)` / `ClosureStage` and `raising_stage(...)` / `RaisingClosureStage` for zero-heap-allocation `{imm}` capturing closures.
+- **SIMD cache-tiled parallel span stages (`mostra.pipeline.span_par`)**: `SimdKernel`, register-fused `FusedSimd` (`|`), and `ParSpanStage` (`par_span`) executing `std.algorithm.vectorize` over contiguous `Span`/`MutSpan` buffers and `List` pipelines.
+- **Zero-copy Python Buffer Protocol & DLPack (`ArrowArray`)**: PEP 3118 / PEP 688 (`__buffer__`, `ArrowArray.from_buffer`) and DLPack v0.8 / v1.0 (`__dlpack__`, `__dlpack_device__`, `ArrowArray.from_dlpack`) alongside Apache Arrow C Data Interface (`__arrow_c_array__`).
+- **On-demand Mojo JIT (`@mojo_task`, `compile_mojo_stage`)**: Compiles inline Mojo functions or `.mojo` files (`int64`, `float64`, `arrow_float64`, `arrow_int64`) into disk-cached (`MOSTRA_CACHE_DIR`) dual-ABI (`Py_MOD_GIL_NOT_USED`) GIL-free stages.
+- **Dual-ABI free-threaded Python `3.13t` / `3.14t` / `3.15t` support (`src/interop/_py_abi.mojo`)**: Single `mojo_mostra.so` dynamically adapts to 16-byte GIL `PyObject` and 32-byte free-threaded `_PyObjectFT` layouts, calling `PyUnstable_Module_SetGIL(..., Py_MOD_GIL_NOT_USED)` so importing Mostra or using `@mojo_task` never re-enables the GIL.
+- **Backend benchmark suite (`examples/bench_backends.mojo`)**: `pixi run bench_backends` comparing `WorkStealingExecutor`, `AsyncRTExecutor`, `BoundedExecutor`, and `SequentialExecutor`.
+
+### Changed
+- **Breaking (Mojo combinators)**: Replaced fixed-arity `Spread2..4` and `Zip2..3` with fully variadic `Spread` and `Zip` (`mostra.pipeline.combinators`, `mostra.pipeline.compt`).
+- Migrated all Mojo sync pipeline engines (`pipeline`, `compt`, `combinators`, `fallible`, `resilience`, `stateful`) and `mojo_mostra.so` onto `WorkStealingExecutor` / `WorkStealingPool` by default.
+- Expanded `runtime_info()` to report `gpu_available`, `backend`, and `pool_workers`.
+- Rewrote `README.md` and `python/README.md` for approachable, benefit-driven onboarding while keeping detailed technical references in `docs/` and `DESIGN.md`.
+
+### Performance
+- **Mojo `WorkStealingExecutor` vs `AsyncRTExecutor`**: **4.90×–22.57× faster** (JIT) and **9.27×–227.74× faster** (AOT) on fine-grained and nested fan-outs with zero deadlocks at depth 4 and zero wave barriers on `BoundedExecutor`.
+- **Tile-fused Arrow/Buffer SIMD (`_py_arrow_simd.mojo`)**: Single-pass L1 cache-tiled (`4096`) `vectorize` + `WorkStealingPool` evaluation achieving **79×–176×** speedups on 1M-element `Float64` chains with zero intermediate allocations.
+- **Cached GPU execution (`python_gpu_interop.mojo`)**: Mutex-cached `DeviceContext`, pooled `DeviceBuffer`s (`create_sub_buffer`), single-kernel fused float chains, bulk DMA, device-resident DLPack fast paths, and CUDA/HIP `DeviceGraph` replay.
+- **Free-threaded Python (`3.13t`–`3.15t`)**: Verified **2.40×–2.99×** scaling on pure-Python 4-way `&` fan-outs and **1.05–1.58 µs/call** 4-way native parallel dispatch with `gil_enabled=False`.
+
 ## [0.1.0] - 2026-12-02
 
 ### Added
