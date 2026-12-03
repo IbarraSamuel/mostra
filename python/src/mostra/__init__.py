@@ -42,9 +42,12 @@ from .introspect import (
     to_dot,
     to_mermaid,
 )
+from .jit import compile_mojo_stage, mojo_task
 from .native import (
     ArrowArray,
     ArrowCArrayProvider,
+    BufferProvider,
+    DLPackProvider,
     NativeCapsuleProvider,
     NativeTask,
     RuntimeInfo,
@@ -71,7 +74,9 @@ __all__ = [
     "ArrowCArrayProvider",
     "AsyncTask",
     "BranchTask",
+    "BufferProvider",
     "Combinable",
+    "DLPackProvider",
     "FallbackTask",
     "FnTask",
     "GraphStats",
@@ -98,6 +103,7 @@ __all__ = [
     "astream_stage",
     "async_task",
     "branch",
+    "compile_mojo_stage",
     "fallback",
     "gpu_arrow_float_linear",
     "gpu_arrow_float_poly",
@@ -110,6 +116,7 @@ __all__ = [
     "map_stage",
     "map_task",
     "mojo_mostra",
+    "mojo_task",
     "native_arrow_float_linear",
     "native_arrow_float_poly",
     "native_arrow_int_linear",

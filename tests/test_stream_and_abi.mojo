@@ -1,5 +1,6 @@
 """Tests for Mojo bounded-memory stream_map and native interop ABI structs."""
 
+from mostra._internal.work_stealing import WorkStealingPool
 from mostra.interop.native_abi import (
     ARROW_ARRAY_CAPSULE_NAME,
     ARROW_SCHEMA_CAPSULE_NAME,
@@ -105,4 +106,7 @@ def test_native_abi_value_and_descriptor() raises:
 
 
 def main() raises:
-    TestSuite.discover_tests[__functions_in_module()]().run()
+    try:
+        TestSuite.discover_tests[__functions_in_module()]().run()
+    finally:
+        WorkStealingPool.shutdown_global_pool()

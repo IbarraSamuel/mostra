@@ -400,9 +400,7 @@ def test_pipeline_astream_sync_and_async_sources() -> None:
                 await asyncio.wait_for(release_zero.wait(), timeout=2.0)
             return x * 2
 
-        unordered_pipe = gated_double | native_int_linear(
-            scale=1, bias=5, name="plus5"
-        )
+        unordered_pipe = gated_double | native_int_linear(scale=1, bias=5, name="plus5")
         agen = unordered_pipe.astream([0, 1, 2, 3], max_in_flight=4, ordered=False)
         try:
             first = await anext(agen)

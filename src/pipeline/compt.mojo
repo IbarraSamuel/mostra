@@ -9,12 +9,15 @@ All pipelines built with `F[fn]`, `Unit[fn]`, `Id[T]`, `Spread[fn]`, `group`,
 - Compile-time evaluation (`comptime_run[value]`)
 """
 
+from std.benchmark import keep
 from std.builtin.rebind import downcast
+from std.builtin.variadics import _create_dynamic_pack
+from std.os import abort
 from std.reflection import get_function_name, reflect
 from std.time import perf_counter_ns
 
-from .._internal.runtime import TaskGroup, uninitialized_storage
-from ..executors import Executor
+from .._internal.runtime import uninitialized_storage
+from ..executors import DefaultExecutor, Executor
 
 comptime FnToOut[Fn: FnTrait] = Fn.O
 """Extract the output type declared by an `FnTrait`.
@@ -226,7 +229,7 @@ trait FnTrait:
 
     @staticmethod
     def run(inp: Self.I) -> Self.O:
-        """Run the stage at runtime (using parallel TaskGroups where applicable).
+        """Run the stage at runtime (using `DefaultExecutor` where parallel).
 
         Args:
             inp: Input value.
@@ -303,46 +306,63 @@ trait FnTrait:
         return b.finish()
 
 
-@always_inline
-__async def _run_fn_task[
-    ci: Int,
-    *fns: FnTrait,
+@fieldwise_init
+struct _ComptForkCtx[
+    InType: AnyType,
+    OutType: AnyType,
     in_orig: ImmOrigin,
     out_orig: MutOrigin,
-](
-    in_ptr: Pointer[fns[0].I, in_orig],
-    out_ptr: Pointer[Tuple[*fns.map[FnToOut]()].Ts[ci], out_orig],
-):
-    comptime to = downcast[Tuple[*fns.map[FnToOut]()].Ts[ci], Movable]
-    ref inp = rebind[fns[ci].I](in_ptr[])
-    out_ptr.unsafe_bitcast[to]().unsafe_write(rebind_var[to](fns[ci].run(inp)))
+    starts_orig: MutOrigin,
+    ends_orig: MutOrigin,
+](TrivialRegisterPassable):
+    var in_ptr: Pointer[Self.InType, Self.in_orig]
+    var out_ptr: Pointer[Self.OutType, Self.out_orig]
+    var starts_ptr: Pointer[Int, Self.starts_orig]
+    var ends_ptr: Pointer[Int, Self.ends_orig]
 
 
-@always_inline
-__async def _run_fn_task_traced[
-    ci: Int,
-    *fns: FnTrait,
+def _compt_branch_trampoline[
     in_orig: ImmOrigin,
     out_orig: MutOrigin,
-    s_orig: MutOrigin,
-    e_orig: MutOrigin,
-](
-    in_ptr: Pointer[fns[0].I, in_orig],
-    out_ptr: Pointer[Tuple[*fns.map[FnToOut]()].Ts[ci], out_orig],
-    start_ptr: Pointer[Int, s_orig],
-    end_ptr: Pointer[Int, e_orig],
-):
-    comptime to = downcast[Tuple[*fns.map[FnToOut]()].Ts[ci], Movable]
-    ref inp = rebind[fns[ci].I](in_ptr[])
-    start_ptr[] = perf_counter_ns()
-    out_ptr.unsafe_bitcast[to]().unsafe_write(rebind_var[to](fns[ci].run(inp)))
-    end_ptr[] = perf_counter_ns()
+    starts_orig: MutOrigin,
+    ends_orig: MutOrigin,
+    tracing: Bool,
+    *fns: FnTrait,
+](idx: Int, raw_ctx: OpaquePointer[MutUntrackedOrigin]):
+    comptime ResTuple = Tuple[*fns.map[FnToOut]()]
+    var cptr = raw_ctx.unsafe_bitcast[
+        _ComptForkCtx[
+            fns[0].I,
+            ResTuple,
+            in_orig,
+            out_orig,
+            starts_orig,
+            ends_orig,
+        ]
+    ]()
+    comptime N = fns.length
+    comptime for ci in range(N):
+        if idx == ci:
+            comptime to = downcast[ResTuple.Ts[ci], Movable]
+            ref inp = rebind[fns[ci].I](cptr[].in_ptr[])
+            var out_elem_ptr = Pointer(to=cptr[].out_ptr[][ci])
+            comptime if tracing:
+                cptr[].starts_ptr.unsafe_offset(ci)[] = perf_counter_ns()
+                out_elem_ptr.unsafe_bitcast[to]().unsafe_write(
+                    rebind_var[to](fns[ci].run(inp))
+                )
+                cptr[].ends_ptr.unsafe_offset(ci)[] = perf_counter_ns()
+            else:
+                out_elem_ptr.unsafe_bitcast[to]().unsafe_write(
+                    rebind_var[to](fns[ci].run(inp))
+                )
+            return
 
 
 def par_exec[
     *fns: FnTrait
 ](val: fns[0].I) -> Tuple[*fns.map[FnToOut]()] where AllSameInput[fns]:
-    """Execute multiple compile-time stages concurrently using a `TaskGroup`.
+    """Execute multiple compile-time stages concurrently using `DefaultExecutor`.
 
     Parameters:
         fns: Stages to execute concurrently.
@@ -353,30 +373,8 @@ def par_exec[
     Returns:
         Flat tuple containing each stage's result in stage order.
     """
-    var o = uninitialized_storage[Tuple[*fns.map[FnToOut]()]]()
-    comptime N = fns.length
-    comptime if N == 1:
-        comptime to = downcast[Tuple[*fns.map[FnToOut]()].Ts[0], Movable]
-        ref inp = rebind[fns[0].I](val)
-        Pointer(to=o[0]).unsafe_bitcast[to]().unsafe_write(
-            rebind_var[to](fns[0].run(inp))
-        )
-        return o^
-
-    comptime last = N - 1
-    var tg = TaskGroup()
-    var in_ptr = Pointer(to=val)
-    comptime for ci in range(last):
-        var out_ptr = Pointer(to=o[ci])
-        tg.create_task(_run_fn_task[ci, *fns](in_ptr, out_ptr))
-
-    comptime to_last = downcast[Tuple[*fns.map[FnToOut]()].Ts[last], Movable]
-    ref inp_last = rebind[fns[last].I](val)
-    Pointer(to=o[last]).unsafe_bitcast[to_last]().unsafe_write(
-        rebind_var[to_last](fns[last].run(inp_last))
-    )
-    tg.wait()
-    return o^
+    var exec = DefaultExecutor()
+    return par_exec_with[DefaultExecutor, *fns](exec, val)
 
 
 @always_inline
@@ -436,158 +434,60 @@ def par_exec_with[
             )
         return o^
     else:
-        comptime if not E.IS_BOUNDED:
-            comptime last = N - 1
-            comptime if E.IS_TRACING:
-                var starts = Array[Int, N](fill=0)
-                var ends = Array[Int, N](fill=0)
-                comptime if N == 1:
-                    comptime to = downcast[
-                        Tuple[*fns.map[FnToOut]()].Ts[0], Movable
-                    ]
-                    ref inp = rebind[fns[0].I](val)
-                    starts[0] = perf_counter_ns()
-                    Pointer(to=o[0]).unsafe_bitcast[to]().unsafe_write(
-                        rebind_var[to](fns[0].run(inp))
-                    )
-                    ends[0] = perf_counter_ns()
-                else:
-                    var tg = TaskGroup()
-                    var in_ptr = Pointer(to=val)
-                    comptime for ci in range(last):
-                        var out_ptr = Pointer(to=o[ci])
-                        var s_ptr = Pointer(to=starts[ci])
-                        var e_ptr = Pointer(to=ends[ci])
-                        tg.create_task(
-                            _run_fn_task_traced[ci, *fns](
-                                in_ptr, out_ptr, s_ptr, e_ptr
-                            )
-                        )
-                    comptime to_last = downcast[
-                        Tuple[*fns.map[FnToOut]()].Ts[last], Movable
-                    ]
-                    ref inp_last = rebind[fns[last].I](val)
-                    starts[last] = perf_counter_ns()
-                    Pointer(to=o[last]).unsafe_bitcast[to_last]().unsafe_write(
-                        rebind_var[to_last](fns[last].run(inp_last))
-                    )
-                    ends[last] = perf_counter_ns()
-                    tg.wait()
-                comptime for ci in range(N):
-                    exec.record_span(
-                        reflect[fns[ci]].name(), starts[ci], ends[ci]
-                    )
-                return o^
-            else:
-                return par_exec[*fns](val)
+        var in_ptr = Pointer(to=val)
+        var out_ptr = Pointer(to=o)
+        comptime if E.IS_TRACING:
+            var starts = Array[Int, N](fill=0)
+            var ends = Array[Int, N](fill=0)
+            var starts_ptr = starts.unsafe_ptr()
+            var ends_ptr = ends.unsafe_ptr()
+            var ctx = _ComptForkCtx(in_ptr, out_ptr, starts_ptr, ends_ptr)
+            var ctx_ptr = (
+                Pointer(to=ctx)
+                .unsafe_bitcast[NoneType]()
+                .unsafe_origin_cast[MutUntrackedOrigin]()
+            )
+            exec.fork_join[
+                N,
+                _compt_branch_trampoline[
+                    type_of(in_ptr).origin,
+                    type_of(out_ptr).origin,
+                    type_of(starts_ptr).origin,
+                    type_of(ends_ptr).origin,
+                    True,
+                    *fns,
+                ],
+            ](ctx_ptr)
+            _ = ctx
+            comptime for ci in range(N):
+                exec.record_span(
+                    reflect[fns[ci]].name(), starts[ci], ends[ci]
+                )
+            return o^
         else:
-            var limit = exec.concurrency_limit()
-            if limit == 1:
-                comptime for ci in range(N):
-                    comptime to = downcast[
-                        Tuple[*fns.map[FnToOut]()].Ts[ci], Movable
-                    ]
-                    ref inp = rebind[fns[ci].I](val)
-                    Pointer(to=o[ci]).unsafe_bitcast[to]().unsafe_write(
-                        rebind_var[to](fns[ci].run_with(exec, inp))
-                    )
-                return o^
-
-            var in_ptr = Pointer(to=val)
-            var wave_size = limit if limit > 0 else N
-            comptime if E.IS_TRACING:
-                var starts = Array[Int, N](fill=0)
-                var ends = Array[Int, N](fill=0)
-                var wave_start = 0
-                while wave_start < N:
-                    var wave_end = min(wave_start + wave_size, N)
-                    var last_in_wave = wave_end - 1
-                    if wave_end - wave_start == 1:
-                        comptime for ci in range(N):
-                            if ci == wave_start:
-                                comptime to = downcast[
-                                    Tuple[*fns.map[FnToOut]()].Ts[ci], Movable
-                                ]
-                                ref inp = rebind[fns[ci].I](val)
-                                starts[ci] = perf_counter_ns()
-                                Pointer(to=o[ci]).unsafe_bitcast[
-                                    to
-                                ]().unsafe_write(
-                                    rebind_var[to](fns[ci].run(inp))
-                                )
-                                ends[ci] = perf_counter_ns()
-                    else:
-                        var tg = TaskGroup()
-                        comptime for ci in range(N):
-                            if ci >= wave_start and ci < last_in_wave:
-                                var out_ptr = Pointer(to=o[ci])
-                                var s_ptr = Pointer(to=starts[ci])
-                                var e_ptr = Pointer(to=ends[ci])
-                                tg.create_task(
-                                    _run_fn_task_traced[ci, *fns](
-                                        in_ptr, out_ptr, s_ptr, e_ptr
-                                    )
-                                )
-                        comptime for ci in range(N):
-                            if ci == last_in_wave:
-                                comptime to = downcast[
-                                    Tuple[*fns.map[FnToOut]()].Ts[ci], Movable
-                                ]
-                                ref inp = rebind[fns[ci].I](val)
-                                starts[ci] = perf_counter_ns()
-                                Pointer(to=o[ci]).unsafe_bitcast[
-                                    to
-                                ]().unsafe_write(
-                                    rebind_var[to](fns[ci].run(inp))
-                                )
-                                ends[ci] = perf_counter_ns()
-                        tg.wait()
-                    wave_start = wave_end
-
-                comptime for ci in range(N):
-                    exec.record_span(
-                        reflect[fns[ci]].name(), starts[ci], ends[ci]
-                    )
-                return o^
-            else:
-                var wave_start = 0
-                while wave_start < N:
-                    var wave_end = min(wave_start + wave_size, N)
-                    var last_in_wave = wave_end - 1
-                    if wave_end - wave_start == 1:
-                        comptime for ci in range(N):
-                            if ci == wave_start:
-                                comptime to = downcast[
-                                    Tuple[*fns.map[FnToOut]()].Ts[ci], Movable
-                                ]
-                                ref inp = rebind[fns[ci].I](val)
-                                Pointer(to=o[ci]).unsafe_bitcast[
-                                    to
-                                ]().unsafe_write(
-                                    rebind_var[to](fns[ci].run(inp))
-                                )
-                    else:
-                        var tg = TaskGroup()
-                        comptime for ci in range(N):
-                            if ci >= wave_start and ci < last_in_wave:
-                                var out_ptr = Pointer(to=o[ci])
-                                tg.create_task(
-                                    _run_fn_task[ci, *fns](in_ptr, out_ptr)
-                                )
-                        comptime for ci in range(N):
-                            if ci == last_in_wave:
-                                comptime to = downcast[
-                                    Tuple[*fns.map[FnToOut]()].Ts[ci], Movable
-                                ]
-                                ref inp = rebind[fns[ci].I](val)
-                                Pointer(to=o[ci]).unsafe_bitcast[
-                                    to
-                                ]().unsafe_write(
-                                    rebind_var[to](fns[ci].run(inp))
-                                )
-                        tg.wait()
-                    wave_start = wave_end
-                return o^
+            var dummy_s = 0
+            var dummy_e = 0
+            var s_ptr = Pointer(to=dummy_s)
+            var e_ptr = Pointer(to=dummy_e)
+            var ctx = _ComptForkCtx(in_ptr, out_ptr, s_ptr, e_ptr)
+            var ctx_ptr = (
+                Pointer(to=ctx)
+                .unsafe_bitcast[NoneType]()
+                .unsafe_origin_cast[MutUntrackedOrigin]()
+            )
+            exec.fork_join[
+                N,
+                _compt_branch_trampoline[
+                    type_of(in_ptr).origin,
+                    type_of(out_ptr).origin,
+                    type_of(s_ptr).origin,
+                    type_of(e_ptr).origin,
+                    False,
+                    *fns,
+                ],
+            ](ctx_ptr)
+            _ = ctx
+            return o^
 
 
 @always_inline
@@ -711,40 +611,199 @@ def _identity_fn[T: Copyable & Deinitable](val: T) -> T:
     return val.copy()
 
 
-@always_inline
-def _spread2_fn[
-    A: Movable & Deinitable,
-    B: Movable & Deinitable,
+@inline(.always)
+def _call_pack1[
     Out: Movable & Deinitable,
+    ArgTypes: TypeList[Trait=Movable & Deinitable, ...],
     //,
-    Func: def(A, B) thin -> Out,
-](val: Tuple[A, B]) -> Out:
-    return Func(val[0], val[1])
+    Func: def(*args: *ArgTypes) thin -> Out,
+](val: Tuple[*ArgTypes]) -> Out where ArgTypes.length == 1:
+    comptime F1 = def(
+        *args: *TypeList.of[Trait=Movable & Deinitable, ArgTypes[0]]()
+    ) thin -> Out
+    return rebind[F1](Func)(val[0])
 
 
-@always_inline
-def _spread3_fn[
-    A: Movable & Deinitable,
-    B: Movable & Deinitable,
-    C: Movable & Deinitable,
+@inline(.always)
+def _call_pack2[
     Out: Movable & Deinitable,
+    ArgTypes: TypeList[Trait=Movable & Deinitable, ...],
     //,
-    Func: def(A, B, C) thin -> Out,
-](val: Tuple[A, B, C]) -> Out:
-    return Func(val[0], val[1], val[2])
+    Func: def(*args: *ArgTypes) thin -> Out,
+](val: Tuple[*ArgTypes]) -> Out where ArgTypes.length == 2:
+    comptime F2 = def(
+        *args: *TypeList.of[
+            Trait=Movable & Deinitable, ArgTypes[0], ArgTypes[1]
+        ]()
+    ) thin -> Out
+    return rebind[F2](Func)(val[0], val[1])
 
 
-@always_inline
-def _spread4_fn[
-    A: Movable & Deinitable,
-    B: Movable & Deinitable,
-    C: Movable & Deinitable,
-    D: Movable & Deinitable,
+@inline(.always)
+def _call_pack3[
     Out: Movable & Deinitable,
+    ArgTypes: TypeList[Trait=Movable & Deinitable, ...],
     //,
-    Func: def(A, B, C, D) thin -> Out,
-](val: Tuple[A, B, C, D]) -> Out:
-    return Func(val[0], val[1], val[2], val[3])
+    Func: def(*args: *ArgTypes) thin -> Out,
+](val: Tuple[*ArgTypes]) -> Out where ArgTypes.length == 3:
+    comptime F3 = def(
+        *args: *TypeList.of[
+            Trait=Movable & Deinitable, ArgTypes[0], ArgTypes[1], ArgTypes[2]
+        ]()
+    ) thin -> Out
+    return rebind[F3](Func)(val[0], val[1], val[2])
+
+
+@inline(.always)
+def _call_pack4[
+    Out: Movable & Deinitable,
+    ArgTypes: TypeList[Trait=Movable & Deinitable, ...],
+    //,
+    Func: def(*args: *ArgTypes) thin -> Out,
+](val: Tuple[*ArgTypes]) -> Out where ArgTypes.length == 4:
+    comptime F4 = def(
+        *args: *TypeList.of[
+            Trait=Movable & Deinitable,
+            ArgTypes[0],
+            ArgTypes[1],
+            ArgTypes[2],
+            ArgTypes[3],
+        ]()
+    ) thin -> Out
+    return rebind[F4](Func)(val[0], val[1], val[2], val[3])
+
+
+@inline(.always)
+def _call_pack5[
+    Out: Movable & Deinitable,
+    ArgTypes: TypeList[Trait=Movable & Deinitable, ...],
+    //,
+    Func: def(*args: *ArgTypes) thin -> Out,
+](val: Tuple[*ArgTypes]) -> Out where ArgTypes.length == 5:
+    comptime F5 = def(
+        *args: *TypeList.of[
+            Trait=Movable & Deinitable,
+            ArgTypes[0],
+            ArgTypes[1],
+            ArgTypes[2],
+            ArgTypes[3],
+            ArgTypes[4],
+        ]()
+    ) thin -> Out
+    return rebind[F5](Func)(val[0], val[1], val[2], val[3], val[4])
+
+
+@inline(.always)
+def _call_pack6[
+    Out: Movable & Deinitable,
+    ArgTypes: TypeList[Trait=Movable & Deinitable, ...],
+    //,
+    Func: def(*args: *ArgTypes) thin -> Out,
+](val: Tuple[*ArgTypes]) -> Out where ArgTypes.length == 6:
+    comptime F6 = def(
+        *args: *TypeList.of[
+            Trait=Movable & Deinitable,
+            ArgTypes[0],
+            ArgTypes[1],
+            ArgTypes[2],
+            ArgTypes[3],
+            ArgTypes[4],
+            ArgTypes[5],
+        ]()
+    ) thin -> Out
+    return rebind[F6](Func)(val[0], val[1], val[2], val[3], val[4], val[5])
+
+
+@inline(.always)
+def _call_pack7[
+    Out: Movable & Deinitable,
+    ArgTypes: TypeList[Trait=Movable & Deinitable, ...],
+    //,
+    Func: def(*args: *ArgTypes) thin -> Out,
+](val: Tuple[*ArgTypes]) -> Out where ArgTypes.length == 7:
+    comptime F7 = def(
+        *args: *TypeList.of[
+            Trait=Movable & Deinitable,
+            ArgTypes[0],
+            ArgTypes[1],
+            ArgTypes[2],
+            ArgTypes[3],
+            ArgTypes[4],
+            ArgTypes[5],
+            ArgTypes[6],
+        ]()
+    ) thin -> Out
+    return rebind[F7](Func)(
+        val[0], val[1], val[2], val[3], val[4], val[5], val[6]
+    )
+
+
+@inline(.always)
+def _call_pack8[
+    Out: Movable & Deinitable,
+    ArgTypes: TypeList[Trait=Movable & Deinitable, ...],
+    //,
+    Func: def(*args: *ArgTypes) thin -> Out,
+](val: Tuple[*ArgTypes]) -> Out where ArgTypes.length == 8:
+    comptime F8 = def(
+        *args: *TypeList.of[
+            Trait=Movable & Deinitable,
+            ArgTypes[0],
+            ArgTypes[1],
+            ArgTypes[2],
+            ArgTypes[3],
+            ArgTypes[4],
+            ArgTypes[5],
+            ArgTypes[6],
+            ArgTypes[7],
+        ]()
+    ) thin -> Out
+    return rebind[F8](Func)(
+        val[0], val[1], val[2], val[3], val[4], val[5], val[6], val[7]
+    )
+
+
+@inline(.always)
+def _spread_fn[
+    Out: Movable & Deinitable,
+    ArgTypes: TypeList[Trait=Movable & Deinitable, ...],
+    //,
+    Func: def(*args: *ArgTypes) thin -> Out,
+](val: Tuple[*ArgTypes]) -> Out:
+    if __is_run_in_comptime_interpreter:
+        comptime N = ArgTypes.length
+        comptime if N == 1:
+            return _call_pack1[Func](val)
+        elif N == 2:
+            return _call_pack2[Func](val)
+        elif N == 3:
+            return _call_pack3[Func](val)
+        elif N == 4:
+            return _call_pack4[Func](val)
+        elif N == 5:
+            return _call_pack5[Func](val)
+        elif N == 6:
+            return _call_pack6[Func](val)
+        elif N == 7:
+            return _call_pack7[Func](val)
+        elif N == 8:
+            return _call_pack8[Func](val)
+        else:
+            abort("comptime Spread supports 1 to 8 arguments")
+    else:
+        def get_ptr[
+            idx: Int
+        ]() {imm} -> Pointer[ArgTypes[idx], MutUnsafeAnyOrigin]:
+            return (
+                Pointer(to=val[idx])
+                .unsafe_mut_cast[True]()
+                .unsafe_origin_cast[MutUnsafeAnyOrigin]()
+            )
+
+        var pack = _create_dynamic_pack[ArgTypes](get_ptr)
+        var res = Func(*pack)
+        keep(val)
+        return res^
 
 
 comptime F[
@@ -774,58 +833,20 @@ Parameters:
     T: Value type passed through unchanged.
 """
 
-comptime Spread2[
-    A: Movable & Deinitable,
-    B: Movable & Deinitable,
+comptime Spread[
     Out: Movable & Deinitable,
+    ArgTypes: TypeList[Trait=Movable & Deinitable, ...],
     //,
-    Func: def(A, B) thin -> Out,
-] = Function[_spread2_fn[Func]]()
-"""Zero-sized compile-time tuple-unpacking stage for a 2-argument function.
+    Func: def(*args: *ArgTypes) thin -> Out,
+] = Function[_spread_fn[Func]]()
+"""Zero-sized compile-time tuple-unpacking stage for a multi-argument function.
+
+Supports arbitrary arity at runtime and arities 1 through 8 in `comptime_run`.
 
 Parameters:
-    A: First argument type.
-    B: Second argument type.
     Out: Return type.
-    Func: Two-argument function to unpack `Tuple[A, B]` into.
-"""
-
-comptime Spread3[
-    A: Movable & Deinitable,
-    B: Movable & Deinitable,
-    C: Movable & Deinitable,
-    Out: Movable & Deinitable,
-    //,
-    Func: def(A, B, C) thin -> Out,
-] = Function[_spread3_fn[Func]]()
-"""Zero-sized compile-time tuple-unpacking stage for a 3-argument function.
-
-Parameters:
-    A: First argument type.
-    B: Second argument type.
-    C: Third argument type.
-    Out: Return type.
-    Func: Three-argument function to unpack `Tuple[A, B, C]` into.
-"""
-
-comptime Spread4[
-    A: Movable & Deinitable,
-    B: Movable & Deinitable,
-    C: Movable & Deinitable,
-    D: Movable & Deinitable,
-    Out: Movable & Deinitable,
-    //,
-    Func: def(A, B, C, D) thin -> Out,
-] = Function[_spread4_fn[Func]]()
-"""Zero-sized compile-time tuple-unpacking stage for a 4-argument function.
-
-Parameters:
-    A: First argument type.
-    B: Second argument type.
-    C: Third argument type.
-    D: Fourth argument type.
-    Out: Return type.
-    Func: Four-argument function to unpack `Tuple[A, B, C, D]` into.
+    ArgTypes: Positional argument types unpacked from `Tuple[*ArgTypes]`.
+    Func: Multi-argument function to unpack `Tuple[*ArgTypes]` into.
 """
 
 
@@ -1156,7 +1177,7 @@ struct Group[Inner: FnTrait](FnTrait, TrivialRegisterPassable):
 struct Parallel[*fns: FnTrait](FnTrait, TrivialRegisterPassable) where AllSameInput[
     fns
 ]:
-    """Execute multiple compile-time stages concurrently in one flat `TaskGroup`.
+    """Execute multiple compile-time stages concurrently via `Executor.fork_join`.
 
     Parameters:
         fns: Stages to execute concurrently; all must accept the same input type.

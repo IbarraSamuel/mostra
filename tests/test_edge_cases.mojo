@@ -1,11 +1,12 @@
 """Comprehensive edge-case tests across all Mostra v2 Mojo modules."""
 
-from std.atomic import Atomic
+from std.atomic import Atomic, Ordering
 from std.testing import TestSuite, assert_equal, assert_raises, assert_true
-from std.time import monotonic, sleep
+from std.time import monotonic, perf_counter_ns, sleep
 from std.utils.numerics import inf, nan
 
 from mostra import pipeline, stateful
+from mostra._internal.work_stealing import WorkStealingPool
 from mostra.executors import (
     AsyncRTExecutor,
     BoundedExecutor,
@@ -22,7 +23,7 @@ from mostra.pipeline.combinators import (
     stream_map,
     zip_stages,
 )
-from mostra.pipeline.compt import F, GraphBuilder, Id, Spread2, Spread3, Spread4
+from mostra.pipeline.compt import F, GraphBuilder, Id, Spread
 from mostra.pipeline.compt import group as ct_group
 from mostra.pipeline.fallible import ComposableFallibleStage, RaisingFn
 from mostra.pipeline.resilience import fallback, recover, retry, timeout
@@ -386,36 +387,36 @@ def test_owned_pipelines_from_factories_and_executors() raises:
 
 
 # ===----------------------------------------------------------------------=== #
-# 3. Compile-Time Pipelines: comptime_run, Id, Spread2/3/4, Group & Introspect
+# 3. Compile-Time Pipelines: comptime_run, Id, Spread, Group & Introspect
 # ===----------------------------------------------------------------------=== #
 
 
 def test_compt_comptime_run_nested_diamonds_groups_and_spreads() raises:
-    # Nested diamonds: ((a & b) | sum2) & ((c & d) | diff2) | Spread2[_add2]
+    # Nested diamonds: ((a & b) | sum2) & ((c & d) | diff2) | Spread[_add2]
     comptime diamond_of_diamonds = (
         ((F[_add_k[1]] & F[_mul_k[2]]) | F[_sum_pair])
         & ((F[_add_k[3]] & F[_mul_k[4]]) | F[_diff_pair])
-    ) | Spread2[_add2]
+    ) | Spread[_add2]
 
     # x = 5: left = (6+10)=16, right = (8-20)=-12 -> 16 + (-12) = 4
     comptime ct_dd = diamond_of_diamonds.comptime_run[5]
     assert_equal(ct_dd, 4)
     assert_equal(diamond_of_diamonds(5), 4)
 
-    # Id + Spread2/3/4 at compile time and runtime
-    comptime p2 = (Id[Int] & F[_mul_k[3]]) | Spread2[_add2]
+    # Id + Spread at compile time and runtime
+    comptime p2 = (Id[Int] & F[_mul_k[3]]) | Spread[_add2]
     comptime ct_p2 = p2.comptime_run[7]
     assert_equal(ct_p2, 28)
     assert_equal(p2(7), 28)
 
-    comptime p3 = (F[_add_k[1]] & Id[Int] & F[_mul_k[2]]) | Spread3[_sum3]
+    comptime p3 = (F[_add_k[1]] & Id[Int] & F[_mul_k[2]]) | Spread[_sum3]
     comptime ct_p3 = p3.comptime_run[5]
     assert_equal(ct_p3, 6 + 5 + 10)
     assert_equal(p3(5), 21)
 
     comptime p4 = (
         F[_add_k[1]] & (F[_mul_k[2]] & (F[_add_k[3]] & Id[Int]))
-    ) | Spread4[_sum4]
+    ) | Spread[_sum4]
     comptime ct_p4 = p4.comptime_run[5]
     assert_equal(ct_p4, 6 + 10 + 8 + 5)
     assert_equal(p4(5), 29)
@@ -642,6 +643,17 @@ def test_map_and_stream_map_edge_cases() raises:
     assert_equal(len(sink_zero_inflight.items), 7)
     assert_equal(sink_zero_inflight.items[6], 14)
 
+    # Custom grain_size with unbounded and bounded Map
+    var m_grain = map_stage(dbl, grain_size=3)(seven)
+    var m_bounded_grain = map_stage(dbl, max_concurrency=2, grain_size=2)(
+        seven
+    )
+    assert_equal(len(m_grain), 7)
+    assert_equal(len(m_bounded_grain), 7)
+    for i in range(7):
+        assert_equal(m_grain[i], (i + 1) * 2)
+        assert_equal(m_bounded_grain[i], (i + 1) * 2)
+
 
 # ===----------------------------------------------------------------------=== #
 # 6. Resilience: Retry, Timeout, Fallback Edge Cases
@@ -815,9 +827,10 @@ def test_bounded_and_tracing_executors_edge_cases() raises:
     assert_equal(rb[2], 12)
     assert_equal(len(t_bounded.spans), 3)
     assert_equal(t_bounded.concurrency_limit(), 2)
-    # Wave 1 (branches 0, 1) finishes before Wave 2 (branch 2) starts
-    assert_true(t_bounded.spans[0].end_ns <= t_bounded.spans[2].start_ns)
-    assert_true(t_bounded.spans[1].end_ns <= t_bounded.spans[2].start_ns)
+    # Lock-free atomic slot pulling completes all 3 branches without wave barriers
+    assert_true(t_bounded.spans[0].duration_ns() > 0)
+    assert_true(t_bounded.spans[1].duration_ns() >= 0)
+    assert_true(t_bounded.spans[2].duration_ns() >= 0)
 
     # TracingExecutor[BoundedExecutor(max_workers=1)] runs sequentially
     var t_b1 = TracingExecutor[BoundedExecutor](BoundedExecutor(max_workers=1))
@@ -833,9 +846,10 @@ def test_bounded_and_tracing_executors_edge_cases() raises:
     )
     var ct_rb = ct_par.run_with(ct_t_bounded, 4)
     assert_equal(ct_rb[0], 8)
+    assert_equal(ct_rb[1], 5)
     assert_equal(ct_rb[2], 12)
     assert_equal(len(ct_t_bounded.spans), 3)
-    assert_true(ct_t_bounded.spans[0].end_ns <= ct_t_bounded.spans[2].start_ns)
+    assert_true(ct_t_bounded.spans[0].duration_ns() > 0)
 
     var ct_t_seq = TracingExecutor[SequentialExecutor](SequentialExecutor())
     _ = ct_par.run_with(ct_t_seq, 4)
@@ -1063,7 +1077,7 @@ def test_c1_uninitialized_storage_nontrivial_outputs() raises:
     assert_equal(r7[0].payload, 15)
     _ = r7^
 
-    # 3. Zip2 & Zip3 with TrackedBox
+    # 3. Variadic Zip with TrackedBox
     var z2 = zip_stages(b1, b2)
     var r8 = z2((10, 20))
     assert_equal(r8[0].payload, 11)
@@ -1194,6 +1208,24 @@ struct _TokenCheckingExecutor(Executor, Movable):
         self.mismatched_count = 0
         self.stack = List[Int]()
 
+    def fork_join[
+        N: Int,
+        branch_fn: def(Int, OpaquePointer[MutUntrackedOrigin]) thin -> None,
+    ](mut self, ctx: OpaquePointer[MutUntrackedOrigin]):
+        comptime for i in range(N):
+            branch_fn(i, ctx)
+
+    def parallel_for[
+        range_fn: def(Int, Int, OpaquePointer[MutUntrackedOrigin]) thin -> None,
+    ](
+        mut self,
+        total: Int,
+        grain_size: Int,
+        ctx: OpaquePointer[MutUntrackedOrigin],
+    ):
+        if total > 0:
+            range_fn(0, total, ctx)
+
     def concurrency_limit(self) -> Int:
         return 1
 
@@ -1217,6 +1249,48 @@ struct _TokenCheckingExecutor(Executor, Movable):
         pass
 
 
+struct _StragglerZipStage(pipeline.ComposableStage):
+    comptime I = Int
+    comptime O = Int
+    var fast_done: Pointer[Atomic[Int64], MutUntrackedOrigin]
+
+    def __init__(
+        out self, fast_done: Pointer[Atomic[Int64], MutUntrackedOrigin]
+    ):
+        self.fast_done = fast_done
+
+    def __call__(self, x: Int) -> Int:
+        var deadline = perf_counter_ns() + 500_000_000
+        while (
+            self.fast_done[].load[ordering=Ordering.acquire]() < 2
+            and perf_counter_ns() < deadline
+        ):
+            sleep(0.0005)
+        return x * 2
+
+
+struct _FastBranchZipStage(pipeline.ComposableStage):
+    comptime I = Int
+    comptime O = Int
+    var fast_done: Pointer[Atomic[Int64], MutUntrackedOrigin]
+    var mul: Int
+    var add: Int
+
+    def __init__(
+        out self,
+        fast_done: Pointer[Atomic[Int64], MutUntrackedOrigin],
+        mul: Int,
+        add: Int,
+    ):
+        self.fast_done = fast_done
+        self.mul = mul
+        self.add = add
+
+    def __call__(self, x: Int) -> Int:
+        _ = self.fast_done[].fetch_add[ordering=Ordering.release](1)
+        return x * self.mul + self.add
+
+
 def test_m1_tracing_inner_token_and_zip3_bounded_traced() raises:
     # TracingExecutor must forward the inner executor's token, NOT its own timestamp
     var f1 = Fn(_add_k[1])
@@ -1230,23 +1304,33 @@ def test_m1_tracing_inner_token_and_zip3_bounded_traced() raises:
     assert_equal(wrapped.inner.mismatched_count, 0)
     assert_equal(len(wrapped.spans), 2)
 
-    # Zip3.run_with must honor BoundedExecutor(max_workers=2) and emit 3 per-branch spans
-    var z1 = Fn(_slow_mul2)
-    var z2 = Fn(_add_k[1])
-    var z3_stage = Fn(_mul_k[3])
+    # Zip.run_with under BoundedExecutor(max_workers=2) pulls branches
+    # dynamically via lock-free atomic slot pulling without a straggler wave
+    # barrier: branch 1 and branch 2 both complete while straggler branch 0 is
+    # waiting for `fast_done == 2`.
+    var fast_done = Atomic[Int64](0)
+    var fast_ptr = Pointer(to=fast_done).unsafe_origin_cast[
+        MutUntrackedOrigin
+    ]()
+    var z1 = _StragglerZipStage(fast_ptr)
+    var z2 = _FastBranchZipStage(fast_ptr, 1, 1)
+    var z3_stage = _FastBranchZipStage(fast_ptr, 3, 0)
     var z3 = zip_stages(z1, z2, z3_stage)
 
     var t_bounded = TracingExecutor[BoundedExecutor](
         BoundedExecutor(max_workers=2)
     )
+    var t0 = perf_counter_ns()
     var res = z3.run_with(t_bounded, (4, 10, 7))
+    var elapsed_ns = perf_counter_ns() - t0
     assert_equal(res[0], 8)
     assert_equal(res[1], 11)
     assert_equal(res[2], 21)
     assert_equal(len(t_bounded.spans), 3)
-    # Wave 1 (branches 0, 1) finishes before Wave 2 (branch 2) starts
-    assert_true(t_bounded.spans[0].end_ns <= t_bounded.spans[2].start_ns)
-    assert_true(t_bounded.spans[1].end_ns <= t_bounded.spans[2].start_ns)
+    assert_equal(Int(fast_done.load()), 2)
+    if WorkStealingPool.global_pool()[].num_workers() >= 2:
+        assert_true(elapsed_ns < 400_000_000)
+        assert_true(t_bounded.spans[2].start_ns < t_bounded.spans[0].end_ns)
 
 
 def test_l2_graph_builder_label_escaping() raises:
@@ -1262,4 +1346,7 @@ def test_l2_graph_builder_label_escaping() raises:
 
 
 def main() raises:
-    TestSuite.discover_tests[__functions_in_module()]().run()
+    try:
+        TestSuite.discover_tests[__functions_in_module()]().run()
+    finally:
+        WorkStealingPool.shutdown_global_pool()

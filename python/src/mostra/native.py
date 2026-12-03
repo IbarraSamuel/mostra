@@ -47,13 +47,38 @@ class ArrowCArrayProvider(Protocol):
         ...
 
 
-class ArrowArray[T: (float, int)]:
+@runtime_checkable
+class BufferProvider(Protocol):
+    """Protocol for objects implementing the PEP 3118 / PEP 688 Buffer Protocol."""
+
+    def __buffer__(self, flags: int, /) -> memoryview:
+        """Return a `memoryview` exposing the underlying buffer."""
+        ...
+
+
+@runtime_checkable
+class DLPackProvider(Protocol):
+    """Protocol for objects implementing the DLPack interchange protocol."""
+
+    def __dlpack__(  # ruff: ignore[bad-dunder-method-name]
+        self, *, stream: object = None
+    ) -> object:
+        """Export an unconsumed `'dltensor'` DLPack PyCapsule."""
+        ...
+
+    def __dlpack_device__(self) -> tuple[int, int]:  # ruff: ignore[bad-dunder-method-name]
+        """Return `(device_type, device_id)` for this tensor's memory."""
+        ...
+
+
+class ArrowArray[T: (float, int)]:  # ruff: ignore[too-many-public-methods]
     """Arrow-compatible contiguous columnar array backed by native Mojo memory.
 
     Implements the Apache Arrow C Data Interface PyCapsule protocol
-    (`__arrow_c_array__`) for zero-copy interchange with `pyarrow`, `polars`,
-    `nanoarrow`, and Mojo CPU/GPU stages, while also functioning as a standard
-    Python sequence with zero external dependencies.
+    (`__arrow_c_array__`), the Python Buffer Protocol (`__buffer__`), and
+    DLPack (`__dlpack__`, `__dlpack_device__`) for zero-copy interchange with
+    `pyarrow`, `polars`, `numpy`, `torch`, and Mojo CPU/GPU stages, while also
+    functioning as a standard Python sequence with zero external dependencies.
     """
 
     _buffer: mojo_mostra.ArrowBuffer
@@ -63,6 +88,8 @@ class ArrowArray[T: (float, int)]:
         values: ArrowArray[Any]
         | mojo_mostra.ArrowBuffer
         | ArrowCArrayProvider
+        | DLPackProvider
+        | BufferProvider
         | Iterable[float | int]
         | object,
         *,
@@ -154,6 +181,125 @@ class ArrowArray[T: (float, int)]:
         _ = requested_schema
         return self._buffer.export_c_capsules()
 
+    @classmethod
+    def from_buffer(
+        cls,
+        obj: BufferProvider | ArrowArray[Any] | object,
+        *,
+        dtype: Literal["float64", "int64", "auto"] = "auto",
+    ) -> ArrowArray[Any]:
+        """Construct an `ArrowArray` from any PEP 3118 / PEP 688 buffer provider.
+
+        Parameters
+        ----------
+        obj : BufferProvider | ArrowArray | object
+            1D C-contiguous buffer provider (e.g. `numpy.ndarray`, `memoryview`,
+            `array.array`, or `ArrowArray`).
+        dtype : {"float64", "int64", "auto"}, optional
+            Target dtype or `"auto"` to preserve/widen the source buffer dtype.
+
+        Returns
+        -------
+        ArrowArray[Any]
+            Native Mojo-backed Arrow array.
+        """
+        if isinstance(obj, ArrowArray) and dtype in {"auto", obj.dtype}:
+            return cls.from_raw_buffer(obj.raw_buffer)
+        return cls.from_raw_buffer(mojo_mostra.ArrowBuffer.from_buffer(obj, dtype))
+
+    @classmethod
+    def from_dlpack(
+        cls,
+        obj: DLPackProvider | ArrowArray[Any] | object,
+        *,
+        dtype: Literal["float64", "int64", "auto"] = "auto",
+    ) -> ArrowArray[Any]:
+        """Construct an `ArrowArray` from a `__dlpack__` provider or capsule.
+
+        Parameters
+        ----------
+        obj : DLPackProvider | ArrowArray | object
+            Object implementing `__dlpack__()` or a `'dltensor'` PyCapsule.
+        dtype : {"float64", "int64", "auto"}, optional
+            Target dtype or `"auto"` to preserve/widen the source tensor dtype.
+
+        Returns
+        -------
+        ArrowArray[Any]
+            Native Mojo-backed Arrow array.
+        """
+        if isinstance(obj, ArrowArray) and dtype in {"auto", obj.dtype}:
+            return cls.from_raw_buffer(obj.raw_buffer)
+        return cls.from_raw_buffer(mojo_mostra.ArrowBuffer.from_dlpack(obj, dtype))
+
+    def __buffer__(self, flags: int, /) -> memoryview:
+        """Expose a read-only PEP 3118 / PEP 688 buffer view of this array.
+
+        Parameters
+        ----------
+        flags : int
+            CPython buffer request flags.
+
+        Returns
+        -------
+        memoryview
+            Read-only `memoryview` sharing this array's contiguous memory.
+        """
+        return self._buffer.__buffer__(flags)
+
+    def __release_buffer__(self, view: memoryview, /) -> None:
+        """Release a buffer view previously acquired via `__buffer__`.
+
+        Parameters
+        ----------
+        view : memoryview
+            The `memoryview` returned by `__buffer__`.
+        """
+        view.release()
+
+    def __dlpack__(  # ruff: ignore[bad-dunder-method-name]
+        self,
+        *,
+        stream: object = None,
+        max_version: object = None,
+        dl_device: object = None,
+        copy: object = None,
+    ) -> object:
+        """Export a `'dltensor'` DLPack PyCapsule sharing this array's memory.
+
+        Parameters
+        ----------
+        stream : object, optional
+            Optional synchronization stream (unused on CPU).
+        max_version : object, optional
+            Optional DLPack maximum version tuple `(major, minor)`.
+        dl_device : object, optional
+            Optional target DLPack `(device_type, device_id)` tuple.
+        copy : object, optional
+            If `True`, export a fresh copy instead of sharing memory.
+
+        Returns
+        -------
+        object
+            Unconsumed `'dltensor'` PyCapsule.
+        """
+        return self._buffer.__dlpack__(
+            stream=stream,
+            max_version=max_version,
+            dl_device=dl_device,
+            copy=copy,
+        )
+
+    def __dlpack_device__(self) -> tuple[int, int]:  # ruff: ignore[bad-dunder-method-name]
+        """Return `(device_type, device_id)` for this array's memory residency.
+
+        Returns
+        -------
+        tuple[int, int]
+            DLPack device descriptor `(1, 0)` for host CPU memory.
+        """
+        return self._buffer.__dlpack_device__()
+
     @property
     def dtype(self) -> str:
         """Element data type (`"float64"` or `"int64"`)."""
@@ -240,18 +386,21 @@ class ArrowArray[T: (float, int)]:
 def arrow_array(
     values: ArrowArray[Any]
     | ArrowCArrayProvider
+    | DLPackProvider
+    | BufferProvider
     | Sequence[float | int]
     | Iterable[float | int]
     | object,
     *,
     dtype: Literal["float64", "int64", "auto"] = "auto",
 ) -> ArrowArray[Any]:
-    """Create a native Mojo-backed `ArrowArray` from a sequence or Arrow object.
+    """Create an `ArrowArray` from a sequence, Arrow, buffer, or DLPack object.
 
     Parameters
     ----------
-    values : ArrowArray | ArrowCArrayProvider | Iterable[float | int]
-        Input values or object implementing `__arrow_c_array__()`.
+    values : ArrowArray | ArrowCArrayProvider | DLPackProvider | BufferProvider | object
+        Input values or object implementing `__arrow_c_array__()`, `__dlpack__()`,
+        or the buffer protocol.
     dtype : {"float64", "int64", "auto"}, optional
         Target columnar dtype (`"float64"`, `"int64"`, or `"auto"`).
 
@@ -460,9 +609,7 @@ def native_arrow_int_linear(
     NativeTask[Any, ArrowArray[int]]
         Composable Arrow stage returning an `ArrowArray[int]`.
     """
-    return NativeTask(
-        mojo_mostra.native_arrow_int_linear(scale, bias, use_gpu, name)
-    )
+    return NativeTask(mojo_mostra.native_arrow_int_linear(scale, bias, use_gpu, name))
 
 
 def native_arrow_float_linear(
@@ -490,9 +637,7 @@ def native_arrow_float_linear(
     NativeTask[Any, ArrowArray[float]]
         Composable Arrow stage returning an `ArrowArray[float]`.
     """
-    return NativeTask(
-        mojo_mostra.native_arrow_float_linear(scale, bias, use_gpu, name)
-    )
+    return NativeTask(mojo_mostra.native_arrow_float_linear(scale, bias, use_gpu, name))
 
 
 def native_arrow_float_poly(
@@ -523,9 +668,7 @@ def native_arrow_float_poly(
     NativeTask[Any, ArrowArray[float]]
         Composable Arrow stage returning an `ArrowArray[float]`.
     """
-    return NativeTask(
-        mojo_mostra.native_arrow_float_poly(c0, c1, c2, use_gpu, name)
-    )
+    return NativeTask(mojo_mostra.native_arrow_float_poly(c0, c1, c2, use_gpu, name))
 
 
 def gpu_arrow_int_linear(
@@ -626,6 +769,8 @@ class RuntimeInfo:
     native_gil_free: bool
     cpu_count: int
     gpu_available: bool = False
+    backend: str = "work_stealing"
+    pool_workers: int = 1
 
 
 def is_gil_enabled() -> bool:
@@ -650,12 +795,26 @@ def runtime_info() -> RuntimeInfo:
     -------
     RuntimeInfo
         Interpreter version, GIL status, native GIL-free availability, CPU count,
-        and GPU availability.
+        GPU availability, execution backend, and pool worker count.
     """
+    cpu = os.cpu_count() or 1
+    backend_name = "work_stealing"
+    pool_workers = cpu
+    info_fn = getattr(mojo_mostra, "runtime_backend_info", None)
+    if callable(info_fn):
+        raw_info = cast("dict[str, object]", info_fn())
+        raw_backend = raw_info.get("backend", "work_stealing")
+        if isinstance(raw_backend, str):
+            backend_name = raw_backend
+        raw_workers = raw_info.get("pool_workers", cpu)
+        if isinstance(raw_workers, int):
+            pool_workers = raw_workers
     return RuntimeInfo(
         python_version=sys.version.split()[0],
         gil_enabled=is_gil_enabled(),
         native_gil_free=hasattr(mojo_mostra, "NativeStage"),
-        cpu_count=os.cpu_count() or 1,
+        cpu_count=cpu,
         gpu_available=has_gpu(),
+        backend=backend_name,
+        pool_workers=pool_workers,
     )

@@ -1,4 +1,4 @@
-"""Hatchling custom build hook compiling mostra's Mojo CPython extension (`mojo_mostra.so`)."""
+"""Hatchling build hook compiling Mostra's Mojo CPython extension (`mojo_mostra.so`)."""
 
 import os
 import platform
@@ -19,7 +19,18 @@ _MACOSX_TAG_RE = re.compile(r"^macosx_(\d+)_(\d+)_")
 
 
 def _detect_platform_tag() -> str:
-    """Detect the target wheel platform tag from Modular wheel metadata or active host."""
+    """Detect target wheel platform tag from Modular metadata or active host.
+
+    Returns
+    -------
+    str
+        Wheel platform tag matching the Modular runtime or active Python host.
+
+    Raises
+    ------
+    RuntimeError
+        If no suitable CPython platform tag can be determined.
+    """
     for dist_name in ("mojo-compiler", "mojo", "max-core"):
         try:
             wheel_text = distribution(dist_name).read_text("WHEEL")
@@ -35,7 +46,7 @@ def _detect_platform_tag() -> str:
         if len(platform_tags) == 1 and "any" not in platform_tags:
             return next(iter(platform_tags))
 
-    # Fallback for conda/pixi environments where mojo-compiler is installed as a conda package
+    # Fallback for conda/pixi installs where mojo-compiler is a conda package
     host_tag = next(
         (
             tag.platform
@@ -53,7 +64,13 @@ def _detect_platform_tag() -> str:
 
 
 def _has_max_gpu_support() -> bool:
-    """Return True if MAX Mojo GPU libraries are installed in the build environment."""
+    """Return True if MAX Mojo GPU libraries are installed in the build environment.
+
+    Returns
+    -------
+    bool
+        True when MAX GPU libraries (`max.mojoc` or MAX wheels) are available.
+    """
     for dist_name in ("max-mojo-libs", "max-core", "max"):
         try:
             distribution(dist_name)
@@ -64,10 +81,30 @@ def _has_max_gpu_support() -> bool:
 
     mojo_bin = shutil.which("mojo")
     if mojo_bin is not None:
-        conda_max = Path(mojo_bin).resolve().parent.parent / "lib" / "mojo" / "max.mojoc"
+        conda_max = (
+            Path(mojo_bin).resolve().parent.parent / "lib" / "mojo" / "max.mojoc"
+        )
         if conda_max.is_file():
             return True
     return False
+
+
+def _portable_target_flags() -> list[str]:
+    """Return portable baseline CPU flags for non-editable wheel builds.
+
+    Returns
+    -------
+    list[str]
+        Target CPU / feature flags for the current OS and architecture.
+    """
+    arch = platform.machine().lower()
+    if sys.platform == "darwin" and arch in {"arm64", "aarch64"}:
+        return ["--target-cpu", "apple-m1"]
+    if sys.platform.startswith("linux") and arch in {"x86_64", "amd64"}:
+        return ["--target-cpu", "x86-64-v3"]
+    if sys.platform.startswith("linux") and arch in {"aarch64", "arm64"}:
+        return ["--target-cpu", "generic", "--target-features", "+neon"]
+    return []
 
 
 def _resolve_target_flags(version: str) -> list[str]:
@@ -77,35 +114,37 @@ def _resolve_target_flags(version: str) -> list[str]:
     `MOSTRA_TARGET_CPU` / `MOSTRA_TARGET_FEATURES`. Standard wheel builds default
     to portable baselines so CI wheels do not SIGILL on older CPUs.
     Set `MOSTRA_TARGET_CPU=native` to opt out and target the host CPU.
+
+    Returns
+    -------
+    list[str]
+        CLI flags to pass to `mojo build`.
     """
     env_cpu = os.environ.get("MOSTRA_TARGET_CPU", "").strip()
     env_features = os.environ.get("MOSTRA_TARGET_FEATURES", "").strip()
 
     if env_cpu.lower() == "native":
         return []
-    if env_cpu:
-        flags = ["--target-cpu", env_cpu]
+    if env_cpu or env_features:
+        flags: list[str] = []
+        if env_cpu:
+            flags.extend(["--target-cpu", env_cpu])
         if env_features:
             flags.extend(["--target-features", env_features])
         return flags
-    if env_features:
-        return ["--target-features", env_features]
-
     if version == "editable":
         return []
-
-    arch = platform.machine().lower()
-    if sys.platform == "darwin" and arch in ("arm64", "aarch64"):
-        return ["--target-cpu", "apple-m1"]
-    if sys.platform.startswith("linux") and arch in ("x86_64", "amd64"):
-        return ["--target-cpu", "x86-64-v3"]
-    if sys.platform.startswith("linux") and arch in ("aarch64", "arm64"):
-        return ["--target-cpu", "generic", "--target-features", "+neon"]
-    return []
+    return _portable_target_flags()
 
 
 def _build_env(platform_tag: str) -> dict[str, str]:
-    """Prepare subprocess environment for `mojo build`."""
+    """Prepare subprocess environment for `mojo build`.
+
+    Returns
+    -------
+    dict[str, str]
+        Environment mapping with `MACOSX_DEPLOYMENT_TARGET` set when needed.
+    """
     env = os.environ.copy()
     if sys.platform == "darwin" and "MACOSX_DEPLOYMENT_TARGET" not in env:
         match = _MACOSX_TAG_RE.match(platform_tag)
@@ -114,8 +153,32 @@ def _build_env(platform_tag: str) -> dict[str, str]:
     return env
 
 
+def _extract_darwin_rpaths(otool_stdout: str, runtime_rpath: str) -> list[str]:
+    """Extract non-portable LC_RPATH entries from `otool -l` output.
+
+    Returns
+    -------
+    list[str]
+        Absolute or build-host RPATH strings that differ from `runtime_rpath`.
+    """
+    lines = otool_stdout.splitlines()
+    rpaths_to_delete: list[str] = []
+    for idx, line in enumerate(lines):
+        if "cmd LC_RPATH" not in line:
+            continue
+        for sub in lines[idx + 1 : idx + 5]:
+            stripped = sub.strip()
+            if not stripped.startswith("path "):
+                continue
+            rpath = stripped.removeprefix("path ").split(" (offset", maxsplit=1)[0]
+            if rpath != runtime_rpath:
+                rpaths_to_delete.append(rpath)
+            break
+    return rpaths_to_delete
+
+
 def _sanitize_rpaths(output: Path, runtime_rpath: str) -> None:
-    """Remove absolute build-host RPATHs embedded by `mojo build` so wheels are portable."""
+    """Remove absolute build-host RPATHs embedded by `mojo build` for wheel builds."""
     if sys.platform == "darwin":
         otool = shutil.which("otool")
         install_name_tool = shutil.which("install_name_tool")
@@ -127,20 +190,7 @@ def _sanitize_rpaths(output: Path, runtime_rpath: str) -> None:
             text=True,
             check=True,
         )
-        lines = proc.stdout.splitlines()
-        rpaths_to_delete: list[str] = []
-        for idx, line in enumerate(lines):
-            if "cmd LC_RPATH" in line:
-                for sub in lines[idx + 1 : idx + 5]:
-                    stripped = sub.strip()
-                    if stripped.startswith("path "):
-                        rpath = stripped.removeprefix("path ").split(
-                            " (offset", maxsplit=1
-                        )[0]
-                        if rpath != runtime_rpath:
-                            rpaths_to_delete.append(rpath)
-                        break
-        for rpath in rpaths_to_delete:
+        for rpath in _extract_darwin_rpaths(proc.stdout, runtime_rpath):
             subprocess.run(  # ruff: ignore[subprocess-without-shell-equals-true]
                 [install_name_tool, "-delete_rpath", rpath, str(output)],
                 check=True,
@@ -176,13 +226,11 @@ class CustomBuildHook(BuildHookInterface[BuilderConfig]):
             msg = "Could not determine the active CPython wheel tag"
             raise RuntimeError(msg)
 
-        build_data["tag"] = (
-            f"{python_tag.interpreter}-{python_tag.abi}-{platform_tag}"
-        )
+        build_data["tag"] = f"{python_tag.interpreter}-{python_tag.abi}-{platform_tag}"
         build_data["pure_python"] = False
 
         project_root = Path(self.root)
-        source = project_root / "src" / "interop" / "python_interop.mojo"
+        source = project_root / "python" / "src" / "interop" / "python_cpu_interop.mojo"
         if not source.is_file():
             msg = f"Mojo source file not found: {source}"
             raise FileNotFoundError(msg)
@@ -196,9 +244,7 @@ class CustomBuildHook(BuildHookInterface[BuilderConfig]):
             output = project_root / "python" / "src" / "mostra" / "mojo_mostra.so"
             output.parent.mkdir(parents=True, exist_ok=True)
         else:
-            self._build_tmp_dir = tempfile.TemporaryDirectory(
-                prefix="mostra_wheel_"
-            )
+            self._build_tmp_dir = tempfile.TemporaryDirectory(prefix="mostra_wheel_")
             output = Path(self._build_tmp_dir.name) / "mojo_mostra.so"
 
         runtime_rpath = (
@@ -209,27 +255,32 @@ class CustomBuildHook(BuildHookInterface[BuilderConfig]):
         target_flags = _resolve_target_flags(version)
         env = _build_env(platform_tag)
 
-        cmd = ["mojo", "build", "--optimization-level", "3", *target_flags]
-        if use_gpu_entry:
-            cmd.extend(["-I", str(project_root), str(gpu_source)])
-        else:
-            cmd.append(str(source))
-        cmd.extend(
-            [
-                "--emit",
-                "shared-lib",
-                "-o",
-                str(output),
-                "-Xlinker",
-                "-rpath",
-                "-Xlinker",
-                runtime_rpath,
-            ]
-        )
+        entry = gpu_source if use_gpu_entry else source
+        cmd = [
+            "mojo",
+            "build",
+            "--optimization-level",
+            "3",
+            *target_flags,
+            "-I",
+            str(project_root),
+            str(entry),
+            "--emit",
+            "shared-lib",
+            "-o",
+            str(output),
+            "-Xlinker",
+            "-rpath",
+            "-Xlinker",
+            runtime_rpath,
+        ]
         if sys.platform == "darwin":
-            cmd.extend(
-                ["-Xlinker", "-install_name", "-Xlinker", "@rpath/mojo_mostra.so"]
-            )
+            cmd.extend([
+                "-Xlinker",
+                "-install_name",
+                "-Xlinker",
+                "@rpath/mojo_mostra.so",
+            ])
 
         subprocess.run(  # ruff: ignore[subprocess-without-shell-equals-true]
             cmd,

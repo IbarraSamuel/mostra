@@ -79,6 +79,7 @@ include = [
     "/CHANGELOG.md",
     "/LICENSE",
     "/src/**",
+    "/extras/**",
     "/python/src/**",
     "/python/tests/**",
     "/python/README.md",
@@ -194,13 +195,13 @@ mojo-compiler = "<=2.0.0"
 mojo = "<=2.0.0"
 
 [tool.pixi.feature.mojo-tools.tasks]
-format = "mojo format src/ tests/ examples/ python/src/interop/"
+format = "mojo format src/ tests/ examples/ extras/ python/src/interop/"
 
 [tool.pixi.feature.max-gpu.dependencies]
 max = "*"
 
 [tool.pixi.feature.max-gpu.tasks]
-test_gpu = { cmd = "mojo test_gpu_pipeline.mojo", cwd = "tests", depends-on = [
+test_gpu = { cmd = "mojo -I .. test_gpu_pipeline.mojo", cwd = "tests", depends-on = [
     "compile-for-testing",
 ] }
 
@@ -212,10 +213,13 @@ all = { features = ["core", "mojo-tools", "max-gpu"], no-default-feature = true,
 
 [tool.pixi.feature.core.tasks]
 build_package = "mojo precompile src/ -o package/mostra.mojoc"
-build_mojo_python = "python -c \"import os, subprocess, sys; gpu = os.path.isfile(os.path.join(os.environ.get('CONDA_PREFIX', ''), 'lib', 'mojo', 'max.mojoc')); cmd = ['mojo', 'build', *(['-I', '.', 'python/src/interop/python_gpu_interop.mojo'] if gpu else ['src/interop/python_interop.mojo']), '--emit', 'shared-lib', '-o', 'python/src/mostra/mojo_mostra.so']; sys.exit(subprocess.call(cmd))\""
+build_mojo_python = "python -c \"import os, subprocess, sys; gpu = os.path.isfile(os.path.join(os.environ.get('CONDA_PREFIX', ''), 'lib', 'mojo', 'max.mojoc')); entry = 'python/src/interop/python_gpu_interop.mojo' if gpu else 'python/src/interop/python_cpu_interop.mojo'; cmd = ['mojo', 'build', '-I', '.', entry, '--emit', 'shared-lib', '-o', 'python/src/mostra/mojo_mostra.so']; sys.exit(subprocess.call(cmd))\""
 build_all = { depends-on = ["build_package", "build_mojo_python"] }
 
 generic_pipeline_example = { cmd = "mojo -I package examples/generic_pipeline.mojo", depends-on = [
+    "build_package",
+] }
+bench_backends = { cmd = "mojo -I package examples/bench_backends.mojo", depends-on = [
     "build_package",
 ] }
 
@@ -256,6 +260,15 @@ test_stream_and_abi = { cmd = "mojo test_stream_and_abi.mojo", cwd = "tests", de
 test_edge_cases = { cmd = "mojo test_edge_cases.mojo", cwd = "tests", depends-on = [
     "compile-for-testing",
 ] }
+test_work_stealing = { cmd = "mojo test_work_stealing.mojo", cwd = "tests", depends-on = [
+    "compile-for-testing",
+] }
+test_closures_and_variadic = { cmd = "mojo test_closures_and_variadic.mojo", cwd = "tests", depends-on = [
+    "compile-for-testing",
+] }
+test_span_par = { cmd = "mojo test_span_par.mojo", cwd = "tests", depends-on = [
+    "compile-for-testing",
+] }
 
 test_runners = { depends-on = [
     "test_pipeline",
@@ -270,8 +283,12 @@ test_runners = { depends-on = [
     "test_introspect",
     "test_stream_and_abi",
     "test_edge_cases",
+    "test_work_stealing",
+    "test_closures_and_variadic",
+    "test_span_par",
 ] }
 python_test = "python -c \"import os, subprocess, sys; gpu = os.path.isfile(os.path.join(os.environ.get('CONDA_PREFIX', ''), 'lib', 'mojo', 'max.mojoc')); extra = ['--extra', 'max'] if gpu else []; sys.exit(subprocess.call(['uv', 'sync', '--no-install-project', *extra, '--group', 'dev', '--group', 'test']) or subprocess.call(['uv', 'run', '--no-build-isolation', '--reinstall-package', 'mostra', *extra, '--group', 'dev', '--group', 'test', 'pytest']))\""
+test_interop_zero_copy = "uv run pytest python/tests/mostra/test_phase5_ux.py"
 
 test_docs = "mojo run tests/test_docs_completeness.mojo"
 tests = { depends-on = ["test_runners", "python_test", "test_docs"] }

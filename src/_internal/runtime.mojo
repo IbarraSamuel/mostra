@@ -4,6 +4,10 @@ Centralizes unstable stdlib imports (`std.runtime._asyncrt`) and low-level
 placement initialization helpers so compiler upgrades stay localized here.
 """
 
+from std.runtime import (
+    initialize_runtime as _initialize_runtime,
+    parallelism_level as _parallelism_level,
+)
 from std.runtime._asyncrt import TaskGroup as _TaskGroup, _run
 
 comptime TaskGroup = _TaskGroup
@@ -11,6 +15,12 @@ comptime TaskGroup = _TaskGroup
 
 comptime run_coro = _run
 """Re-exported Mojo async runtime coroutine runner."""
+
+comptime initialize_runtime = _initialize_runtime
+"""Re-exported Mojo runtime initializer."""
+
+comptime parallelism_level = _parallelism_level
+"""Re-exported Mojo runtime worker parallelism query."""
 
 
 @always_inline

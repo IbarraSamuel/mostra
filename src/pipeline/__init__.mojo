@@ -4,15 +4,21 @@ Provides zero-allocation borrowed composition (`Stage`, `ComposableStage`, `Fn`,
 `UnitFn`, `Sequence`, `Parallel`, `Group`) as well as value-owning composition
 (`Owned`, `OwnedSequence`, `OwnedParallel`, `OwnedGroup`) for returning
 pipelines from factory functions. All `&` fan-outs flatten associatively into
-one flat `TaskGroup` unless wrapped explicitly with `group(...)`.
+one flat `Executor.fork_join` call unless wrapped explicitly with `group(...)`.
 """
 
 from std.builtin.rebind import downcast
 from std.reflection import reflect
 from std.time import perf_counter_ns
 
-from .._internal.runtime import TaskGroup, uninitialized_storage
-from ..executors import Executor
+from .._internal.runtime import uninitialized_storage
+from ..executors import DefaultExecutor, Executor
+from .closures import (
+    ClosureStage,
+    RaisingClosureStage,
+    raising_stage,
+    stage,
+)
 
 comptime StageToOut[t: Stage] = t.O
 """Extract the output type of a `Stage`.
@@ -76,6 +82,10 @@ comptime _concat_owned_many[
 ] = TypeList._concat[v1.values, v2.values]
 
 
+# TODO(MOCO-4470): Mojo's typed `raises E` is currently unconditionally raising
+# (non-raising callers/stages cannot yet bind `E` to `Never` with zero overhead).
+# Keep infallible `Stage` and raising `FallibleStage` as separate hierarchies
+# until `raises E` supports zero-overhead `E = Never`.
 trait Stage:
     """Base trait for runtime pipeline stages."""
 
@@ -348,12 +358,30 @@ def group[
     return {inner}
 
 
+@fieldwise_init
+struct _ParallelForkCtx[
+    TasksType: AnyType,
+    InType: AnyType,
+    OutType: AnyType,
+    tasks_orig: ImmOrigin,
+    in_orig: ImmOrigin,
+    out_orig: MutOrigin,
+    starts_orig: MutOrigin,
+    ends_orig: MutOrigin,
+](TrivialRegisterPassable):
+    var tasks_ptr: Pointer[Self.TasksType, Self.tasks_orig]
+    var in_ptr: Pointer[Self.InType, Self.in_orig]
+    var out_ptr: Pointer[Self.OutType, Self.out_orig]
+    var starts_ptr: Pointer[Int, Self.starts_orig]
+    var ends_ptr: Pointer[Int, Self.ends_orig]
+
+
 struct Parallel[
     origin: ImmOrigin,
     //,
     *elements: Stage,
 ](Stage):
-    """Flat parallel execution of multiple borrowed stages in one `TaskGroup`.
+    """Flat parallel execution of multiple borrowed stages via `Executor.fork_join`.
 
     Supports full associative flattening on both `Parallel & Stage` and
     `Parallel & Parallel` without consuming `self` or `other`.
@@ -396,45 +424,49 @@ struct Parallel[
             )
 
     @staticmethod
-    __async def _run_elem[
-        i: Int,
+    def _branch_trampoline[
+        tasks_orig: ImmOrigin,
         in_orig: ImmOrigin,
         out_orig: MutOrigin,
-    ](
-        task_ptr: Pointer[Self.elements[i], Self.origin],
-        in_ptr: Pointer[Self.I, in_orig],
-        out_ptr: Pointer[Self.O.Ts[i], out_orig],
-    ):
-        comptime to = downcast[Self.O.Ts[i], Movable]
-        ref in_value = rebind[Self.elements[i].I](in_ptr[])
-        out_ptr.unsafe_bitcast[to]().unsafe_write(
-            rebind_var[to](task_ptr[](in_value))
-        )
-
-    @staticmethod
-    __async def _run_elem_traced[
-        i: Int,
-        in_orig: ImmOrigin,
-        out_orig: MutOrigin,
-        s_orig: MutOrigin,
-        e_orig: MutOrigin,
-    ](
-        task_ptr: Pointer[Self.elements[i], Self.origin],
-        in_ptr: Pointer[Self.I, in_orig],
-        out_ptr: Pointer[Self.O.Ts[i], out_orig],
-        start_ptr: Pointer[Int, s_orig],
-        end_ptr: Pointer[Int, e_orig],
-    ):
-        comptime to = downcast[Self.O.Ts[i], Movable]
-        ref in_value = rebind[Self.elements[i].I](in_ptr[])
-        start_ptr[] = perf_counter_ns()
-        out_ptr.unsafe_bitcast[to]().unsafe_write(
-            rebind_var[to](task_ptr[](in_value))
-        )
-        end_ptr[] = perf_counter_ns()
+        starts_orig: MutOrigin,
+        ends_orig: MutOrigin,
+        tracing: Bool,
+    ](idx: Int, raw_ctx: OpaquePointer[MutUntrackedOrigin]):
+        var cptr = raw_ctx.unsafe_bitcast[
+            _ParallelForkCtx[
+                Self.Tasks,
+                Self.I,
+                Self.O,
+                tasks_orig,
+                in_orig,
+                out_orig,
+                starts_orig,
+                ends_orig,
+            ]
+        ]()
+        comptime N = Self.elements.length
+        comptime for i in range(N):
+            if idx == i:
+                comptime to = downcast[Self.O.Ts[i], Movable]
+                ref task_i = rebind[
+                    Pointer[Self.elements[i], origin=Self.origin]
+                ](cptr[].tasks_ptr[][i])
+                ref in_val = rebind[Self.elements[i].I](cptr[].in_ptr[])
+                var out_elem_ptr = Pointer(to=cptr[].out_ptr[][i])
+                comptime if tracing:
+                    cptr[].starts_ptr.unsafe_offset(i)[] = perf_counter_ns()
+                    out_elem_ptr.unsafe_bitcast[to]().unsafe_write(
+                        rebind_var[to](task_i[](in_val))
+                    )
+                    cptr[].ends_ptr.unsafe_offset(i)[] = perf_counter_ns()
+                else:
+                    out_elem_ptr.unsafe_bitcast[to]().unsafe_write(
+                        rebind_var[to](task_i[](in_val))
+                    )
+                return
 
     def __call__(self, v: Self.I) -> Self.O:
-        """Execute all branches concurrently on `v` in a single `TaskGroup`.
+        """Execute all branches concurrently on `v` using `DefaultExecutor`.
 
         Args:
             v: Input value broadcast to all branches.
@@ -442,47 +474,15 @@ struct Parallel[
         Returns:
             Flat tuple of branch outputs.
         """
-        var _out_tp = uninitialized_storage[Self.O]()
-        comptime last = Self.elements.length - 1
-        comptime if Self.elements.length == 1:
-            comptime to = downcast[Self.O.Ts[0], Movable]
-            ref task_0 = rebind[Pointer[Self.elements[0], origin=Self.origin]](
-                self.tasks[0]
-            )
-            ref in_val = rebind[Self.elements[0].I](v)
-            Pointer(to=_out_tp[0]).unsafe_bitcast[to]().unsafe_write(
-                rebind_var[to](task_0[](in_val))
-            )
-            return _out_tp^
-
-        var tg = TaskGroup()
-        var in_ptr = Pointer(to=v)
-        comptime for i in range(last):
-            ref task_i = rebind[Pointer[Self.elements[i], origin=Self.origin]](
-                self.tasks[i]
-            )
-            var out_ptr = Pointer(to=_out_tp[i])
-            tg.create_task(Self._run_elem[i](task_i, in_ptr, out_ptr))
-
-        # Execute the final branch inline on the caller thread while workers run.
-        comptime to_last = downcast[Self.O.Ts[last], Movable]
-        ref task_last = rebind[
-            Pointer[Self.elements[last], origin=Self.origin]
-        ](self.tasks[last])
-        ref in_last = rebind[Self.elements[last].I](v)
-        Pointer(to=_out_tp[last]).unsafe_bitcast[to_last]().unsafe_write(
-            rebind_var[to_last](task_last[](in_last))
-        )
-
-        tg.wait()
-        return _out_tp^
+        var exec = DefaultExecutor()
+        return self.run_with(exec, v)
 
     def run_with[E: Executor](self, mut exec: E, v: Self.I) -> Self.O:
         """Execute all branches according to executor `exec`.
 
-        Respects `SequentialExecutor` (zero asyncrt calls), `BoundedExecutor`
-        (wave-limited `TaskGroup` batches), and `TracingExecutor` (lock-free
-        per-branch span capture).
+        Dispatches sequentially via `task.run_with` when `not E.IS_PARALLEL`,
+        or concurrently via `exec.fork_join` when `E.IS_PARALLEL` (recording
+        per-branch spans via `exec.record_span` when `E.IS_TRACING`).
 
         Parameters:
             E: Executor strategy type.
@@ -508,198 +508,67 @@ struct Parallel[
                 )
             return _out_tp^
         else:
-            comptime if not E.IS_BOUNDED:
-                comptime last = N - 1
-                comptime if E.IS_TRACING:
-                    var starts = Array[Int, N](fill=0)
-                    var ends = Array[Int, N](fill=0)
-                    comptime if N == 1:
-                        comptime to = downcast[Self.O.Ts[0], Movable]
-                        ref task_0 = rebind[
-                            Pointer[Self.elements[0], origin=Self.origin]
-                        ](self.tasks[0])
-                        ref in_val = rebind[Self.elements[0].I](v)
-                        starts[0] = perf_counter_ns()
-                        Pointer(to=_out_tp[0]).unsafe_bitcast[to]().unsafe_write(
-                            rebind_var[to](task_0[](in_val))
-                        )
-                        ends[0] = perf_counter_ns()
-                    else:
-                        var tg = TaskGroup()
-                        var in_ptr = Pointer(to=v)
-                        comptime for i in range(last):
-                            ref task_i = rebind[
-                                Pointer[Self.elements[i], origin=Self.origin]
-                            ](self.tasks[i])
-                            var out_ptr = Pointer(to=_out_tp[i])
-                            var s_ptr = Pointer(to=starts[i])
-                            var e_ptr = Pointer(to=ends[i])
-                            tg.create_task(
-                                Self._run_elem_traced[i](
-                                    task_i, in_ptr, out_ptr, s_ptr, e_ptr
-                                )
-                            )
-                        comptime to_last = downcast[Self.O.Ts[last], Movable]
-                        ref task_last = rebind[
-                            Pointer[Self.elements[last], origin=Self.origin]
-                        ](self.tasks[last])
-                        ref in_last = rebind[Self.elements[last].I](v)
-                        starts[last] = perf_counter_ns()
-                        Pointer(to=_out_tp[last]).unsafe_bitcast[
-                            to_last
-                        ]().unsafe_write(
-                            rebind_var[to_last](task_last[](in_last))
-                        )
-                        ends[last] = perf_counter_ns()
-                        tg.wait()
-                    comptime for i in range(N):
-                        exec.record_span(
-                            reflect[Self.elements[i]].name(),
-                            starts[i],
-                            ends[i],
-                        )
-                    return _out_tp^
-                else:
-                    return self(v)
+            var tasks_ptr = Pointer(to=self.tasks)
+            var in_ptr = Pointer(to=v)
+            var out_ptr = Pointer(to=_out_tp)
+            comptime if E.IS_TRACING:
+                var starts = Array[Int, N](fill=0)
+                var ends = Array[Int, N](fill=0)
+                var starts_ptr = starts.unsafe_ptr()
+                var ends_ptr = ends.unsafe_ptr()
+                var ctx = _ParallelForkCtx(
+                    tasks_ptr, in_ptr, out_ptr, starts_ptr, ends_ptr
+                )
+                var ctx_ptr = (
+                    Pointer(to=ctx)
+                    .unsafe_bitcast[NoneType]()
+                    .unsafe_origin_cast[MutUntrackedOrigin]()
+                )
+                exec.fork_join[
+                    N,
+                    Self._branch_trampoline[
+                        type_of(tasks_ptr).origin,
+                        type_of(in_ptr).origin,
+                        type_of(out_ptr).origin,
+                        type_of(starts_ptr).origin,
+                        type_of(ends_ptr).origin,
+                        True,
+                    ],
+                ](ctx_ptr)
+                _ = ctx
+                comptime for i in range(N):
+                    exec.record_span(
+                        reflect[Self.elements[i]].name(),
+                        starts[i],
+                        ends[i],
+                    )
+                return _out_tp^
             else:
-                var limit = exec.concurrency_limit()
-                if limit == 1:
-                    comptime for i in range(N):
-                        comptime to = downcast[Self.O.Ts[i], Movable]
-                        ref task_i = rebind[
-                            Pointer[Self.elements[i], origin=Self.origin]
-                        ](self.tasks[i])
-                        ref in_value = rebind[Self.elements[i].I](v)
-                        Pointer(to=_out_tp[i]).unsafe_bitcast[to]().unsafe_write(
-                            rebind_var[to](task_i[].run_with(exec, in_value))
-                        )
-                    return _out_tp^
-
-                var in_ptr = Pointer(to=v)
-                var wave_size = limit if limit > 0 else N
-                comptime if E.IS_TRACING:
-                    var starts = Array[Int, N](fill=0)
-                    var ends = Array[Int, N](fill=0)
-                    var wave_start = 0
-                    while wave_start < N:
-                        var wave_end = min(wave_start + wave_size, N)
-                        var last_in_wave = wave_end - 1
-                        if wave_end - wave_start == 1:
-                            comptime for i in range(N):
-                                if i == wave_start:
-                                    comptime to = downcast[Self.O.Ts[i], Movable]
-                                    ref task_i = rebind[
-                                        Pointer[
-                                            Self.elements[i], origin=Self.origin
-                                        ]
-                                    ](self.tasks[i])
-                                    ref in_val = rebind[Self.elements[i].I](v)
-                                    starts[i] = perf_counter_ns()
-                                    Pointer(to=_out_tp[i]).unsafe_bitcast[
-                                        to
-                                    ]().unsafe_write(
-                                        rebind_var[to](task_i[](in_val))
-                                    )
-                                    ends[i] = perf_counter_ns()
-                        else:
-                            var tg = TaskGroup()
-                            comptime for i in range(N):
-                                if i >= wave_start and i < last_in_wave:
-                                    ref task_i = rebind[
-                                        Pointer[
-                                            Self.elements[i], origin=Self.origin
-                                        ]
-                                    ](self.tasks[i])
-                                    var out_ptr = Pointer(to=_out_tp[i])
-                                    var s_ptr = Pointer(to=starts[i])
-                                    var e_ptr = Pointer(to=ends[i])
-                                    tg.create_task(
-                                        Self._run_elem_traced[i](
-                                            task_i,
-                                            in_ptr,
-                                            out_ptr,
-                                            s_ptr,
-                                            e_ptr,
-                                        )
-                                    )
-                            comptime for i in range(N):
-                                if i == last_in_wave:
-                                    comptime to = downcast[Self.O.Ts[i], Movable]
-                                    ref task_i = rebind[
-                                        Pointer[
-                                            Self.elements[i], origin=Self.origin
-                                        ]
-                                    ](self.tasks[i])
-                                    ref in_val = rebind[Self.elements[i].I](v)
-                                    starts[i] = perf_counter_ns()
-                                    Pointer(to=_out_tp[i]).unsafe_bitcast[
-                                        to
-                                    ]().unsafe_write(
-                                        rebind_var[to](task_i[](in_val))
-                                    )
-                                    ends[i] = perf_counter_ns()
-                            tg.wait()
-                        wave_start = wave_end
-
-                    comptime for i in range(N):
-                        exec.record_span(
-                            reflect[Self.elements[i]].name(),
-                            starts[i],
-                            ends[i],
-                        )
-                    return _out_tp^
-                else:
-                    var wave_start = 0
-                    while wave_start < N:
-                        var wave_end = min(wave_start + wave_size, N)
-                        var last_in_wave = wave_end - 1
-                        if wave_end - wave_start == 1:
-                            comptime for i in range(N):
-                                if i == wave_start:
-                                    comptime to = downcast[Self.O.Ts[i], Movable]
-                                    ref task_i = rebind[
-                                        Pointer[
-                                            Self.elements[i], origin=Self.origin
-                                        ]
-                                    ](self.tasks[i])
-                                    ref in_val = rebind[Self.elements[i].I](v)
-                                    Pointer(to=_out_tp[i]).unsafe_bitcast[
-                                        to
-                                    ]().unsafe_write(
-                                        rebind_var[to](task_i[](in_val))
-                                    )
-                        else:
-                            var tg = TaskGroup()
-                            comptime for i in range(N):
-                                if i >= wave_start and i < last_in_wave:
-                                    ref task_i = rebind[
-                                        Pointer[
-                                            Self.elements[i], origin=Self.origin
-                                        ]
-                                    ](self.tasks[i])
-                                    var out_ptr = Pointer(to=_out_tp[i])
-                                    tg.create_task(
-                                        Self._run_elem[i](
-                                            task_i, in_ptr, out_ptr
-                                        )
-                                    )
-                            comptime for i in range(N):
-                                if i == last_in_wave:
-                                    comptime to = downcast[Self.O.Ts[i], Movable]
-                                    ref task_i = rebind[
-                                        Pointer[
-                                            Self.elements[i], origin=Self.origin
-                                        ]
-                                    ](self.tasks[i])
-                                    ref in_val = rebind[Self.elements[i].I](v)
-                                    Pointer(to=_out_tp[i]).unsafe_bitcast[
-                                        to
-                                    ]().unsafe_write(
-                                        rebind_var[to](task_i[](in_val))
-                                    )
-                            tg.wait()
-                        wave_start = wave_end
-                    return _out_tp^
+                var dummy_s = 0
+                var dummy_e = 0
+                var s_ptr = Pointer(to=dummy_s)
+                var e_ptr = Pointer(to=dummy_e)
+                var ctx = _ParallelForkCtx(
+                    tasks_ptr, in_ptr, out_ptr, s_ptr, e_ptr
+                )
+                var ctx_ptr = (
+                    Pointer(to=ctx)
+                    .unsafe_bitcast[NoneType]()
+                    .unsafe_origin_cast[MutUntrackedOrigin]()
+                )
+                exec.fork_join[
+                    N,
+                    Self._branch_trampoline[
+                        type_of(tasks_ptr).origin,
+                        type_of(in_ptr).origin,
+                        type_of(out_ptr).origin,
+                        type_of(s_ptr).origin,
+                        type_of(e_ptr).origin,
+                        False,
+                    ],
+                ](ctx_ptr)
+                _ = ctx
+                return _out_tp^
 
     def __or__[
         so: ImmOrigin,
@@ -992,7 +861,7 @@ struct OwnedSequence[T1: _MovableStage, T2: _MovableStage](Stage, Movable):
 
 
 struct OwnedParallel[*elements: _MovableStage](Stage, Movable):
-    """Value-owning flat parallel stage executing all branches in one `TaskGroup`.
+    """Value-owning flat parallel stage executing all branches via `Executor.fork_join`.
 
     Supports full associative flattening on `&` and can be safely returned from
     factory functions.
@@ -1029,47 +898,46 @@ struct OwnedParallel[*elements: _MovableStage](Stage, Movable):
         return self.tasks^
 
     @staticmethod
-    __async def _run_elem[
-        i: Int,
-        task_orig: ImmOrigin,
+    def _branch_trampoline[
+        tasks_orig: ImmOrigin,
         in_orig: ImmOrigin,
         out_orig: MutOrigin,
-    ](
-        task_ptr: Pointer[Self.elements[i], task_orig],
-        in_ptr: Pointer[Self.I, in_orig],
-        out_ptr: Pointer[Self.O.Ts[i], out_orig],
-    ):
-        comptime to = downcast[Self.O.Ts[i], Movable]
-        ref in_value = rebind[Self.elements[i].I](in_ptr[])
-        out_ptr.unsafe_bitcast[to]().unsafe_write(
-            rebind_var[to](task_ptr[](in_value))
-        )
-
-    @staticmethod
-    __async def _run_elem_traced[
-        i: Int,
-        task_orig: ImmOrigin,
-        in_orig: ImmOrigin,
-        out_orig: MutOrigin,
-        s_orig: MutOrigin,
-        e_orig: MutOrigin,
-    ](
-        task_ptr: Pointer[Self.elements[i], task_orig],
-        in_ptr: Pointer[Self.I, in_orig],
-        out_ptr: Pointer[Self.O.Ts[i], out_orig],
-        start_ptr: Pointer[Int, s_orig],
-        end_ptr: Pointer[Int, e_orig],
-    ):
-        comptime to = downcast[Self.O.Ts[i], Movable]
-        ref in_value = rebind[Self.elements[i].I](in_ptr[])
-        start_ptr[] = perf_counter_ns()
-        out_ptr.unsafe_bitcast[to]().unsafe_write(
-            rebind_var[to](task_ptr[](in_value))
-        )
-        end_ptr[] = perf_counter_ns()
+        starts_orig: MutOrigin,
+        ends_orig: MutOrigin,
+        tracing: Bool,
+    ](idx: Int, raw_ctx: OpaquePointer[MutUntrackedOrigin]):
+        var cptr = raw_ctx.unsafe_bitcast[
+            _ParallelForkCtx[
+                Self.Tasks,
+                Self.I,
+                Self.O,
+                tasks_orig,
+                in_orig,
+                out_orig,
+                starts_orig,
+                ends_orig,
+            ]
+        ]()
+        comptime N = Self.elements.length
+        comptime for i in range(N):
+            if idx == i:
+                comptime to = downcast[Self.O.Ts[i], Movable]
+                ref in_val = rebind[Self.elements[i].I](cptr[].in_ptr[])
+                var out_elem_ptr = Pointer(to=cptr[].out_ptr[][i])
+                comptime if tracing:
+                    cptr[].starts_ptr.unsafe_offset(i)[] = perf_counter_ns()
+                    out_elem_ptr.unsafe_bitcast[to]().unsafe_write(
+                        rebind_var[to](cptr[].tasks_ptr[][i](in_val))
+                    )
+                    cptr[].ends_ptr.unsafe_offset(i)[] = perf_counter_ns()
+                else:
+                    out_elem_ptr.unsafe_bitcast[to]().unsafe_write(
+                        rebind_var[to](cptr[].tasks_ptr[][i](in_val))
+                    )
+                return
 
     def __call__(self, v: Self.I) -> Self.O:
-        """Execute all owned stages concurrently on `v`.
+        """Execute all owned stages concurrently on `v` using `DefaultExecutor`.
 
         Args:
             v: Input argument broadcast to all branches.
@@ -1077,32 +945,8 @@ struct OwnedParallel[*elements: _MovableStage](Stage, Movable):
         Returns:
             Flat tuple of branch outputs.
         """
-        var _out_tp = uninitialized_storage[Self.O]()
-        comptime last = Self.elements.length - 1
-        comptime if Self.elements.length == 1:
-            comptime to = downcast[Self.O.Ts[0], Movable]
-            ref in_val = rebind[Self.elements[0].I](v)
-            Pointer(to=_out_tp[0]).unsafe_bitcast[to]().unsafe_write(
-                rebind_var[to](self.tasks[0](in_val))
-            )
-            return _out_tp^
-
-        var tg = TaskGroup()
-        var in_ptr = Pointer(to=v)
-        comptime for i in range(last):
-            var task_ptr = Pointer(to=self.tasks[i])
-            var out_ptr = Pointer(to=_out_tp[i])
-            tg.create_task(Self._run_elem[i](task_ptr, in_ptr, out_ptr))
-
-        # Execute the final branch inline on the caller thread while workers run.
-        comptime to_last = downcast[Self.O.Ts[last], Movable]
-        ref in_last = rebind[Self.elements[last].I](v)
-        Pointer(to=_out_tp[last]).unsafe_bitcast[to_last]().unsafe_write(
-            rebind_var[to_last](self.tasks[last](in_last))
-        )
-
-        tg.wait()
-        return _out_tp^
+        var exec = DefaultExecutor()
+        return self.run_with(exec, v)
 
     def run_with[E: Executor](self, mut exec: E, v: Self.I) -> Self.O:
         """Execute all owned stages according to executor `exec`.
@@ -1128,161 +972,67 @@ struct OwnedParallel[*elements: _MovableStage](Stage, Movable):
                 )
             return _out_tp^
         else:
-            comptime if not E.IS_BOUNDED:
-                comptime last = N - 1
-                comptime if E.IS_TRACING:
-                    var starts = Array[Int, N](fill=0)
-                    var ends = Array[Int, N](fill=0)
-                    comptime if N == 1:
-                        comptime to = downcast[Self.O.Ts[0], Movable]
-                        ref in_val = rebind[Self.elements[0].I](v)
-                        starts[0] = perf_counter_ns()
-                        Pointer(to=_out_tp[0]).unsafe_bitcast[to]().unsafe_write(
-                            rebind_var[to](self.tasks[0](in_val))
-                        )
-                        ends[0] = perf_counter_ns()
-                    else:
-                        var tg = TaskGroup()
-                        var in_ptr = Pointer(to=v)
-                        comptime for i in range(last):
-                            var task_ptr = Pointer(to=self.tasks[i])
-                            var out_ptr = Pointer(to=_out_tp[i])
-                            var s_ptr = Pointer(to=starts[i])
-                            var e_ptr = Pointer(to=ends[i])
-                            tg.create_task(
-                                Self._run_elem_traced[i](
-                                    task_ptr, in_ptr, out_ptr, s_ptr, e_ptr
-                                )
-                            )
-                        comptime to_last = downcast[Self.O.Ts[last], Movable]
-                        ref in_last = rebind[Self.elements[last].I](v)
-                        starts[last] = perf_counter_ns()
-                        Pointer(to=_out_tp[last]).unsafe_bitcast[
-                            to_last
-                        ]().unsafe_write(
-                            rebind_var[to_last](self.tasks[last](in_last))
-                        )
-                        ends[last] = perf_counter_ns()
-                        tg.wait()
-                    comptime for i in range(N):
-                        exec.record_span(
-                            reflect[Self.elements[i]].name(),
-                            starts[i],
-                            ends[i],
-                        )
-                    return _out_tp^
-                else:
-                    return self(v)
+            var tasks_ptr = Pointer(to=self.tasks)
+            var in_ptr = Pointer(to=v)
+            var out_ptr = Pointer(to=_out_tp)
+            comptime if E.IS_TRACING:
+                var starts = Array[Int, N](fill=0)
+                var ends = Array[Int, N](fill=0)
+                var starts_ptr = starts.unsafe_ptr()
+                var ends_ptr = ends.unsafe_ptr()
+                var ctx = _ParallelForkCtx(
+                    tasks_ptr, in_ptr, out_ptr, starts_ptr, ends_ptr
+                )
+                var ctx_ptr = (
+                    Pointer(to=ctx)
+                    .unsafe_bitcast[NoneType]()
+                    .unsafe_origin_cast[MutUntrackedOrigin]()
+                )
+                exec.fork_join[
+                    N,
+                    Self._branch_trampoline[
+                        type_of(tasks_ptr).origin,
+                        type_of(in_ptr).origin,
+                        type_of(out_ptr).origin,
+                        type_of(starts_ptr).origin,
+                        type_of(ends_ptr).origin,
+                        True,
+                    ],
+                ](ctx_ptr)
+                _ = ctx
+                comptime for i in range(N):
+                    exec.record_span(
+                        reflect[Self.elements[i]].name(),
+                        starts[i],
+                        ends[i],
+                    )
+                return _out_tp^
             else:
-                var limit = exec.concurrency_limit()
-                if limit == 1:
-                    comptime for i in range(N):
-                        comptime to = downcast[Self.O.Ts[i], Movable]
-                        ref in_value = rebind[Self.elements[i].I](v)
-                        Pointer(to=_out_tp[i]).unsafe_bitcast[to]().unsafe_write(
-                            rebind_var[to](
-                                self.tasks[i].run_with(exec, in_value)
-                            )
-                        )
-                    return _out_tp^
-
-                var in_ptr = Pointer(to=v)
-                var wave_size = limit if limit > 0 else N
-                comptime if E.IS_TRACING:
-                    var starts = Array[Int, N](fill=0)
-                    var ends = Array[Int, N](fill=0)
-                    var wave_start = 0
-                    while wave_start < N:
-                        var wave_end = min(wave_start + wave_size, N)
-                        var last_in_wave = wave_end - 1
-                        if wave_end - wave_start == 1:
-                            comptime for i in range(N):
-                                if i == wave_start:
-                                    comptime to = downcast[Self.O.Ts[i], Movable]
-                                    ref in_val = rebind[Self.elements[i].I](v)
-                                    starts[i] = perf_counter_ns()
-                                    Pointer(to=_out_tp[i]).unsafe_bitcast[
-                                        to
-                                    ]().unsafe_write(
-                                        rebind_var[to](self.tasks[i](in_val))
-                                    )
-                                    ends[i] = perf_counter_ns()
-                        else:
-                            var tg = TaskGroup()
-                            comptime for i in range(N):
-                                if i >= wave_start and i < last_in_wave:
-                                    var task_ptr = Pointer(to=self.tasks[i])
-                                    var out_ptr = Pointer(to=_out_tp[i])
-                                    var s_ptr = Pointer(to=starts[i])
-                                    var e_ptr = Pointer(to=ends[i])
-                                    tg.create_task(
-                                        Self._run_elem_traced[i](
-                                            task_ptr,
-                                            in_ptr,
-                                            out_ptr,
-                                            s_ptr,
-                                            e_ptr,
-                                        )
-                                    )
-                            comptime for i in range(N):
-                                if i == last_in_wave:
-                                    comptime to = downcast[Self.O.Ts[i], Movable]
-                                    ref in_val = rebind[Self.elements[i].I](v)
-                                    starts[i] = perf_counter_ns()
-                                    Pointer(to=_out_tp[i]).unsafe_bitcast[
-                                        to
-                                    ]().unsafe_write(
-                                        rebind_var[to](self.tasks[i](in_val))
-                                    )
-                                    ends[i] = perf_counter_ns()
-                            tg.wait()
-                        wave_start = wave_end
-
-                    comptime for i in range(N):
-                        exec.record_span(
-                            reflect[Self.elements[i]].name(),
-                            starts[i],
-                            ends[i],
-                        )
-                    return _out_tp^
-                else:
-                    var wave_start = 0
-                    while wave_start < N:
-                        var wave_end = min(wave_start + wave_size, N)
-                        var last_in_wave = wave_end - 1
-                        if wave_end - wave_start == 1:
-                            comptime for i in range(N):
-                                if i == wave_start:
-                                    comptime to = downcast[Self.O.Ts[i], Movable]
-                                    ref in_val = rebind[Self.elements[i].I](v)
-                                    Pointer(to=_out_tp[i]).unsafe_bitcast[
-                                        to
-                                    ]().unsafe_write(
-                                        rebind_var[to](self.tasks[i](in_val))
-                                    )
-                        else:
-                            var tg = TaskGroup()
-                            comptime for i in range(N):
-                                if i >= wave_start and i < last_in_wave:
-                                    var task_ptr = Pointer(to=self.tasks[i])
-                                    var out_ptr = Pointer(to=_out_tp[i])
-                                    tg.create_task(
-                                        Self._run_elem[i](
-                                            task_ptr, in_ptr, out_ptr
-                                        )
-                                    )
-                            comptime for i in range(N):
-                                if i == last_in_wave:
-                                    comptime to = downcast[Self.O.Ts[i], Movable]
-                                    ref in_val = rebind[Self.elements[i].I](v)
-                                    Pointer(to=_out_tp[i]).unsafe_bitcast[
-                                        to
-                                    ]().unsafe_write(
-                                        rebind_var[to](self.tasks[i](in_val))
-                                    )
-                            tg.wait()
-                        wave_start = wave_end
-                    return _out_tp^
+                var dummy_s = 0
+                var dummy_e = 0
+                var s_ptr = Pointer(to=dummy_s)
+                var e_ptr = Pointer(to=dummy_e)
+                var ctx = _ParallelForkCtx(
+                    tasks_ptr, in_ptr, out_ptr, s_ptr, e_ptr
+                )
+                var ctx_ptr = (
+                    Pointer(to=ctx)
+                    .unsafe_bitcast[NoneType]()
+                    .unsafe_origin_cast[MutUntrackedOrigin]()
+                )
+                exec.fork_join[
+                    N,
+                    Self._branch_trampoline[
+                        type_of(tasks_ptr).origin,
+                        type_of(in_ptr).origin,
+                        type_of(out_ptr).origin,
+                        type_of(s_ptr).origin,
+                        type_of(e_ptr).origin,
+                        False,
+                    ],
+                ](ctx_ptr)
+                _ = ctx
+                return _out_tp^
 
     def __or__[
         Other: _MovableStage

@@ -1,64 +1,190 @@
 """Python interoperability module for task group execution and GIL-free native stages."""
 
-from std.atomic import Atomic
+from std.atomic import Atomic, Ordering
 from std.benchmark import keep
-from std.ffi import _Global, c_char, c_int, c_long
+from std.ffi import c_int, c_long
 from std.memory import OpaquePointer
 from std.memory.alloc import Layout, ThinAllocation, alloc, dealloc
 from std.os import abort
 from std.python import Python, PythonObject
 from std.python._cpython import (
-    GILAcquired,
-    GILReleased,
     Py_ssize_t,
+    PyMethodDef,
     PyObjectPtr,
     PyType_Slot,
 )
-from std.python.bindings import PythonModuleBuilder
-from std.python.python_object import _unsafe_init
-from std.runtime._asyncrt import TaskGroup as TG
-from std.sys.info import num_logical_cores
+
+from .._internal.runtime import initialize_runtime
+from .._internal.work_stealing import WorkStealingPool
+from ._py_abi import (
+    _METH_KEYWORDS,
+    _METH_NOARGS,
+    _METH_O,
+    _METH_STATIC,
+    _METH_VARARGS,
+    _TYPE_ID_ARROW_BUFFER,
+    _TYPE_ID_NATIVE_STAGE,
+    _TYPE_ID_TASK_GROUP,
+    _create_dual_abi_module,
+    _dual_alloc_mojo_obj,
+    _dual_downcast_ptr,
+    _dual_init_mojo_obj,
+    _dual_try_downcast,
+    _make_cfunc_def,
+    _make_kw_cfunc_def,
+    _register_dual_abi_type,
+    _tp_init_disallow,
+    _wrap_fn_0,
+    _wrap_fn_1,
+    _wrap_fn_2,
+    _wrap_fn_3,
+    _wrap_fn_4,
+    _wrap_fn_5,
+    _wrap_kw_method,
+    _wrap_method_2,
+    _wrap_method_3,
+    _wrap_noargs_method,
+    _wrap_noargs_pyobj_method,
+    _wrap_o_method,
+)
+from ._py_arrow_simd import (
+    eval_arrow_f32_to_float_chain_simd,
+    eval_arrow_float_chain_simd,
+    eval_arrow_int_chain_simd,
+    eval_arrow_int_to_float_chain_simd,
+    eval_arrow_ops_simd_supported,
+)
+from ._py_buffer_dlpack import (
+    BUF_DTYPE_FLOAT32,
+    BUF_DTYPE_FLOAT64,
+    BUF_DTYPE_INT32,
+    BUF_DTYPE_INT64,
+    DLManagedTensor,
+    Py_bf_getbuffer,
+    Py_bf_releasebuffer,
+    Py_buffer,
+    PyGetBufferProc,
+    PyReleaseBufferProc,
+    _DLPackConsumer,
+    _PyBufferView,
+    copy_f64_from_ptr,
+    copy_i64_from_ptr,
+    export_dlpack_capsule,
+    fill_readonly_1d_buffer,
+    has_buffer_protocol,
+    kDLCPU,
+    kDLCUDA,
+    kDLFloat,
+    kDLInt,
+    kDLMetal,
+    kDLROCM,
+    release_readonly_1d_buffer,
+    widen_f32_to_f64,
+)
+from ._py_capi import (
+    ARROW_ARRAY_CAPSULE_NAME as _CAPI_ARROW_ARRAY_CAPSULE_NAME,
+    ARROW_SCHEMA_CAPSULE_NAME as _CAPI_ARROW_SCHEMA_CAPSULE_NAME,
+    NATIVE_KIND_ARROW_FLOAT64 as _CAPI_NATIVE_KIND_ARROW_FLOAT64,
+    NATIVE_KIND_ARROW_INT64 as _CAPI_NATIVE_KIND_ARROW_INT64,
+    NATIVE_KIND_FLOAT64 as _CAPI_NATIVE_KIND_FLOAT64,
+    NATIVE_KIND_INT64 as _CAPI_NATIVE_KIND_INT64,
+    NATIVE_KIND_VALUE as _CAPI_NATIVE_KIND_VALUE,
+    NATIVE_STAGE_CAPSULE_NAME as _CAPI_NATIVE_STAGE_CAPSULE_NAME,
+    NATIVE_VAL_BOOL as _CAPI_NATIVE_VAL_BOOL,
+    NATIVE_VAL_FLOAT64 as _CAPI_NATIVE_VAL_FLOAT64,
+    NATIVE_VAL_INT64 as _CAPI_NATIVE_VAL_INT64,
+    NativeArrowFloatFn as _CAPI_NativeArrowFloatFn,
+    NativeArrowIntFn as _CAPI_NativeArrowIntFn,
+    NativeCtxDeleter as _CAPI_NativeCtxDeleter,
+    NativeFloatFn as _CAPI_NativeFloatFn,
+    NativeIntFn as _CAPI_NativeIntFn,
+    NativeStageDescriptor as _CAPI_NativeStageDescriptor,
+    NativeValue as _CAPI_NativeValue,
+    NativeValueFn as _CAPI_NativeValueFn,
+    _CAPI_CACHE,
+    _ConditionalGILAcquired,
+    _ConditionalGILReleased,
+    _DevCopyToHostFn as _CAPI_DevCopyToHostFn,
+    _DevReleaseFn as _CAPI_DevReleaseFn,
+    _DevRetainFn as _CAPI_DevRetainFn,
+    _GPU_BLOCK_SIZE as _CAPI_GPU_BLOCK_SIZE,
+    _GpuDeviceBufferDesc as _CAPI_GpuDeviceBufferDesc,
+    _GpuDlpackChainFn as _CAPI_GpuDlpackChainFn,
+    _GpuFloatChainFn as _CAPI_GpuFloatChainFn,
+    _GpuFloatLinearBufFn as _CAPI_GpuFloatLinearBufFn,
+    _GpuIntLinearFn as _CAPI_GpuIntLinearFn,
+    _IntLinearCtx,
+    _NATIVE_STATUS_OVERFLOW as _CAPI_NATIVE_STATUS_OVERFLOW,
+    _NativeEvalResult,
+    _NativeOp as _CAPI_NativeOp,
+    _OP_ARROW_FLOAT_LINEAR as _CAPI_OP_ARROW_FLOAT_LINEAR,
+    _OP_ARROW_FLOAT_POLY as _CAPI_OP_ARROW_FLOAT_POLY,
+    _OP_ARROW_INT_LINEAR as _CAPI_OP_ARROW_INT_LINEAR,
+    _OP_CAPSULE as _CAPI_OP_CAPSULE,
+    _OP_CPU_WORK as _CAPI_OP_CPU_WORK,
+    _OP_FLOAT_LINEAR as _CAPI_OP_FLOAT_LINEAR,
+    _OP_FLOAT_POLY as _CAPI_OP_FLOAT_POLY,
+    _OP_INT_LINEAR as _CAPI_OP_INT_LINEAR,
+    _capsule_int_linear_fn,
+    _checked_int_linear,
+    _coerce_native_value,
+    _delete_int_linear_ctx,
+    _dummy_gpu_dlpack_chain,
+    _dummy_gpu_float_chain,
+    _dummy_gpu_float_linear_buf,
+    _dummy_gpu_int_linear,
+    _is_arrow_kind,
+    _is_gil_disabled,
+    _make_py_error,
+    _py_bool_check,
+    _py_float_check,
+    _py_long_check,
+    _pycapsule_is_valid,
+    _restore_python_exception,
+    _restore_raised_exception,
+    mark_module_gil_not_used,
+)
 
 
-comptime NATIVE_STAGE_CAPSULE_NAME = StaticString("mostra.native_stage.v1")
+comptime NATIVE_STAGE_CAPSULE_NAME = _CAPI_NATIVE_STAGE_CAPSULE_NAME
 """PyCapsule name identifying a Mostra C-ABI v1 native stage descriptor."""
 
-comptime ARROW_SCHEMA_CAPSULE_NAME = StaticString("arrow_schema")
+comptime ARROW_SCHEMA_CAPSULE_NAME = _CAPI_ARROW_SCHEMA_CAPSULE_NAME
 """Standard Apache Arrow C Data Interface PyCapsule name for `ArrowSchema`."""
 
-comptime ARROW_ARRAY_CAPSULE_NAME = StaticString("arrow_array")
+comptime ARROW_ARRAY_CAPSULE_NAME = _CAPI_ARROW_ARRAY_CAPSULE_NAME
 """Standard Apache Arrow C Data Interface PyCapsule name for `ArrowArray`."""
 
-comptime NATIVE_KIND_INT64: Int32 = 0
+comptime NATIVE_KIND_INT64 = _CAPI_NATIVE_KIND_INT64
 """Native stage ABI kind accepting and returning `Int64`."""
-comptime NATIVE_KIND_FLOAT64: Int32 = 1
+comptime NATIVE_KIND_FLOAT64 = _CAPI_NATIVE_KIND_FLOAT64
 """Native stage ABI kind accepting and returning `Float64`."""
-comptime NATIVE_KIND_VALUE: Int32 = 2
+comptime NATIVE_KIND_VALUE = _CAPI_NATIVE_KIND_VALUE
 """Native stage ABI kind accepting and returning tagged `NativeValue`."""
-comptime NATIVE_KIND_ARROW_FLOAT64: Int32 = 3
+comptime NATIVE_KIND_ARROW_FLOAT64 = _CAPI_NATIVE_KIND_ARROW_FLOAT64
 """Native stage ABI kind accepting and returning contiguous Arrow `Float64` columns."""
-comptime NATIVE_KIND_ARROW_INT64: Int32 = 4
+comptime NATIVE_KIND_ARROW_INT64 = _CAPI_NATIVE_KIND_ARROW_INT64
 """Native stage ABI kind accepting and returning contiguous Arrow `Int64` columns."""
 
-comptime NATIVE_VAL_INT64: Int32 = 0
+comptime NATIVE_VAL_INT64 = _CAPI_NATIVE_VAL_INT64
 """Tagged `NativeValue` discriminant for `Int64`."""
-comptime NATIVE_VAL_FLOAT64: Int32 = 1
+comptime NATIVE_VAL_FLOAT64 = _CAPI_NATIVE_VAL_FLOAT64
 """Tagged `NativeValue` discriminant for `Float64`."""
-comptime NATIVE_VAL_BOOL: Int32 = 2
+comptime NATIVE_VAL_BOOL = _CAPI_NATIVE_VAL_BOOL
 """Tagged `NativeValue` discriminant for `Bool`."""
 
-comptime _OP_CAPSULE: Int32 = 0
-comptime _OP_INT_LINEAR: Int32 = 1
-comptime _OP_FLOAT_LINEAR: Int32 = 2
-comptime _OP_FLOAT_POLY: Int32 = 3
-comptime _OP_CPU_WORK: Int32 = 4
-comptime _OP_ARROW_INT_LINEAR: Int32 = 5
-comptime _OP_ARROW_FLOAT_LINEAR: Int32 = 6
-comptime _OP_ARROW_FLOAT_POLY: Int32 = 7
+comptime _OP_CAPSULE = _CAPI_OP_CAPSULE
+comptime _OP_INT_LINEAR = _CAPI_OP_INT_LINEAR
+comptime _OP_FLOAT_LINEAR = _CAPI_OP_FLOAT_LINEAR
+comptime _OP_FLOAT_POLY = _CAPI_OP_FLOAT_POLY
+comptime _OP_CPU_WORK = _CAPI_OP_CPU_WORK
+comptime _OP_ARROW_INT_LINEAR = _CAPI_OP_ARROW_INT_LINEAR
+comptime _OP_ARROW_FLOAT_LINEAR = _CAPI_OP_ARROW_FLOAT_LINEAR
+comptime _OP_ARROW_FLOAT_POLY = _CAPI_OP_ARROW_FLOAT_POLY
 
-comptime _GPU_BLOCK_SIZE: Int = 256
+comptime _GPU_BLOCK_SIZE = _CAPI_GPU_BLOCK_SIZE
 
-comptime _NATIVE_STATUS_OVERFLOW: Int32 = -4
+comptime _NATIVE_STATUS_OVERFLOW = _CAPI_NATIVE_STATUS_OVERFLOW
 comptime _PY_TP_CALL: c_int = 50
 
 comptime _PLAN_ALL_NATIVE: Int32 = 0
@@ -71,154 +197,32 @@ comptime _ENTRY_NESTED_GROUP: Int32 = 2
 
 comptime _STACK_PAR_LIMIT: Int = 16
 
-comptime _PyCallOneArgFn = def(PyObjectPtr, PyObjectPtr) thin abi("C") -> PyObjectPtr
-comptime _PySetRaisedExcFn = def(PyObjectPtr) thin abi("C") -> None
+comptime _DevRetainFn = _CAPI_DevRetainFn
+comptime _DevReleaseFn = _CAPI_DevReleaseFn
+comptime _DevCopyToHostFn = _CAPI_DevCopyToHostFn
+comptime _GpuDeviceBufferDesc = _CAPI_GpuDeviceBufferDesc
+comptime _GpuFloatChainFn = _CAPI_GpuFloatChainFn
+comptime _GpuIntLinearFn = _CAPI_GpuIntLinearFn
+comptime _GpuFloatLinearBufFn = _CAPI_GpuFloatLinearBufFn
+comptime _GpuDlpackChainFn = _CAPI_GpuDlpackChainFn
 
-comptime _GpuFloatChainFn = def(
-    Pointer[_NativeOp, ImmUntrackedOrigin],
-    Int,
-    Int,
-    Pointer[List[Float64], MutUntrackedOrigin],
-) thin abi("C") -> Int32
-"""Callback signature for optional MAX GPU fused float Arrow chain execution."""
-
-comptime _GpuIntLinearFn = def(
-    Int64,
-    Int64,
-    Pointer[List[Int64], MutUntrackedOrigin],
-) thin abi("C") -> Int32
-"""Callback signature for optional MAX GPU int64 Arrow linear execution."""
-
-comptime _GpuFloatLinearBufFn = def(
-    Pointer[Float64, ImmUntrackedOrigin],
-    Pointer[Float64, MutUntrackedOrigin],
-    Int,
-    Float64,
-    Float64,
-) thin abi("C") -> Int32
-"""Callback signature for optional MAX GPU pointer-to-pointer float64 linear execution."""
-
-
-def _dummy_call_one_arg(a: PyObjectPtr, b: PyObjectPtr) abi("C") -> PyObjectPtr:
-    return PyObjectPtr()
-
-
-def _dummy_set_raised_exc(exc: PyObjectPtr) abi("C"):
-    pass
-
-
-def _dummy_gpu_float_chain(
-    ops_base: Pointer[_NativeOp, ImmUntrackedOrigin],
-    run_start: Int,
-    run_end: Int,
-    data_ptr: Pointer[List[Float64], MutUntrackedOrigin],
-) abi("C") -> Int32:
-    return -1
-
-
-def _dummy_gpu_int_linear(
-    scale: Int64,
-    bias: Int64,
-    data_ptr: Pointer[List[Int64], MutUntrackedOrigin],
-) abi("C") -> Int32:
-    return -1
-
-
-def _dummy_gpu_float_linear_buf(
-    in_ptr: Pointer[Float64, ImmUntrackedOrigin],
-    out_ptr: Pointer[Float64, MutUntrackedOrigin],
-    n: Int,
-    scale: Float64,
-    bias: Float64,
-) abi("C") -> Int32:
-    return -1
-
-
-struct _PyCapiCache(Movable):
-    var has_call_one_arg: Bool
-    var call_one_arg: _PyCallOneArgFn
-    var has_set_raised_exc: Bool
-    var set_raised_exc: _PySetRaisedExcFn
-    var arrow_wrapper_fn: PyObjectPtr
-    var has_gpu_backend: Bool
-    var gpu_float_chain_fn: _GpuFloatChainFn
-    var gpu_int_linear_fn: _GpuIntLinearFn
-    var gpu_float_linear_buf_fn: _GpuFloatLinearBufFn
-
-    def __init__(out self):
-        ref cpython = Python().cpython()
-        if cpython.lib.check_symbol("PyObject_CallOneArg"):
-            self.has_call_one_arg = True
-            self.call_one_arg = cpython.lib.borrow().get_function[
-                _PyCallOneArgFn
-            ]("PyObject_CallOneArg")
-        else:
-            self.has_call_one_arg = False
-            self.call_one_arg = _dummy_call_one_arg
-
-        if cpython.lib.check_symbol("PyErr_SetRaisedException"):
-            self.has_set_raised_exc = True
-            self.set_raised_exc = cpython.lib.borrow().get_function[
-                _PySetRaisedExcFn
-            ]("PyErr_SetRaisedException")
-        else:
-            self.has_set_raised_exc = False
-            self.set_raised_exc = _dummy_set_raised_exc
-
-        self.arrow_wrapper_fn = PyObjectPtr()
-        self.has_gpu_backend = False
-        self.gpu_float_chain_fn = _dummy_gpu_float_chain
-        self.gpu_int_linear_fn = _dummy_gpu_int_linear
-        self.gpu_float_linear_buf_fn = _dummy_gpu_float_linear_buf
-
-
-def _init_capi_cache() -> _PyCapiCache:
-    return _PyCapiCache()
-
-
-comptime _CAPI_CACHE = _Global[
-    StorageType=_PyCapiCache,
-    "MOSTRA_PY_CAPI_CACHE",
-    _init_capi_cache,
-]
-
-comptime NativeIntFn = def(
-    Int64, Optional[OpaquePointer[MutUntrackedOrigin]]
-) thin abi("C") -> Int64
+comptime NativeIntFn = _CAPI_NativeIntFn
 """C-ABI function signature for `Int64 -> Int64` GIL-free native stages."""
-
-comptime NativeFloatFn = def(
-    Float64, Optional[OpaquePointer[MutUntrackedOrigin]]
-) thin abi("C") -> Float64
+comptime NativeFloatFn = _CAPI_NativeFloatFn
 """C-ABI function signature for `Float64 -> Float64` GIL-free native stages."""
-
-comptime NativeValueFn = def(
-    Pointer[NativeValue, ImmUntrackedOrigin],
-    Pointer[NativeValue, MutUntrackedOrigin],
-    Optional[OpaquePointer[MutUntrackedOrigin]],
-) thin abi("C") -> Int32
+comptime NativeValueFn = _CAPI_NativeValueFn
 """C-ABI function signature for general `NativeValue -> NativeValue` native stages."""
-
-comptime NativeArrowFloatFn = def(
-    Pointer[Float64, ImmUntrackedOrigin],
-    Pointer[Float64, MutUntrackedOrigin],
-    Int64,
-    Optional[OpaquePointer[MutUntrackedOrigin]],
-) thin abi("C") -> Int32
+comptime NativeArrowFloatFn = _CAPI_NativeArrowFloatFn
 """C-ABI function signature for `(in_ptr, out_ptr, length, ctx) -> status` Arrow `Float64` stages."""
-
-comptime NativeArrowIntFn = def(
-    Pointer[Int64, ImmUntrackedOrigin],
-    Pointer[Int64, MutUntrackedOrigin],
-    Int64,
-    Optional[OpaquePointer[MutUntrackedOrigin]],
-) thin abi("C") -> Int32
+comptime NativeArrowIntFn = _CAPI_NativeArrowIntFn
 """C-ABI function signature for `(in_ptr, out_ptr, length, ctx) -> status` Arrow `Int64` stages."""
-
-comptime NativeCtxDeleter = def(
-    OpaquePointer[MutUntrackedOrigin]
-) thin abi("C") -> None
+comptime NativeCtxDeleter = _CAPI_NativeCtxDeleter
 """C-ABI callback signature invoked on PyCapsule destruction to free heap `ctx`."""
+comptime NativeValue = _CAPI_NativeValue
+"""C-ABI tagged scalar value passed between GIL-free native stages."""
+comptime NativeStageDescriptor = _CAPI_NativeStageDescriptor
+"""C-ABI descriptor stored inside a `mostra.native_stage.v1` PyCapsule."""
+comptime _NativeOp = _CAPI_NativeOp
 
 comptime ArrowSchemaReleaseFn = def(
     Pointer[ArrowCSchema, MutUntrackedOrigin]
@@ -322,94 +326,6 @@ struct _ArrowExportPrivateData(Copyable, Defaultable, Movable):
         self.buffers_ptr = None
 
 
-@always_inline
-def _is_arrow_kind(kind: Int32) -> Bool:
-    return (
-        kind == NATIVE_KIND_ARROW_FLOAT64 or kind == NATIVE_KIND_ARROW_INT64
-    )
-
-
-@fieldwise_init
-struct NativeValue(Copyable, Defaultable, Movable, TrivialRegisterPassable):
-    """C-ABI tagged scalar value passed between GIL-free native stages."""
-
-    var kind: Int32
-    """Value tag (`NATIVE_VAL_INT64`, `NATIVE_VAL_FLOAT64`, or `NATIVE_VAL_BOOL`)."""
-    var _pad: Int32
-    """Alignment padding for C ABI compatibility."""
-    var int_val: Int64
-    """Integer or boolean (0/1) payload."""
-    var float_val: Float64
-    """IEEE-754 float64 payload."""
-
-    def __init__(out self):
-        """Construct a zeroed `Int64` native value."""
-        self.kind = NATIVE_VAL_INT64
-        self._pad = 0
-        self.int_val = 0
-        self.float_val = 0.0
-
-    @staticmethod
-    def from_int(v: Int64) -> Self:
-        """Construct an `Int64` native value.
-
-        Args:
-            v: Integer value.
-
-        Returns:
-            Tagged `NativeValue`.
-        """
-        return Self(NATIVE_VAL_INT64, 0, v, 0.0)
-
-    @staticmethod
-    def from_float(v: Float64) -> Self:
-        """Construct a `Float64` native value.
-
-        Args:
-            v: Floating-point value.
-
-        Returns:
-            Tagged `NativeValue`.
-        """
-        return Self(NATIVE_VAL_FLOAT64, 0, 0, v)
-
-    @staticmethod
-    def from_bool(v: Bool) -> Self:
-        """Construct a `Bool` native value.
-
-        Args:
-            v: Boolean value.
-
-        Returns:
-            Tagged `NativeValue`.
-        """
-        return Self(NATIVE_VAL_BOOL, 0, Int64(1) if v else Int64(0), 0.0)
-
-
-@fieldwise_init
-struct NativeStageDescriptor(Copyable, Defaultable, Movable):
-    """C-ABI descriptor stored inside a `mostra.native_stage.v1` PyCapsule."""
-
-    var kind: Int32
-    """Stage signature kind (`NATIVE_KIND_INT64`, `NATIVE_KIND_FLOAT64`, or `NATIVE_KIND_VALUE`)."""
-    var _pad: Int32
-    """Alignment padding for C ABI compatibility."""
-    var fn_ptr: Optional[OpaquePointer[MutUntrackedOrigin]]
-    """Raw C-ABI function pointer matching `kind`."""
-    var ctx: Optional[OpaquePointer[MutUntrackedOrigin]]
-    """Optional opaque user context pointer passed to `fn_ptr`."""
-    var ctx_deleter: Optional[NativeCtxDeleter]
-    """Optional C-ABI destructor invoked on `ctx` when the owning PyCapsule is freed."""
-
-    def __init__(out self):
-        """Construct an empty descriptor."""
-        self.kind = NATIVE_KIND_INT64
-        self._pad = 0
-        self.fn_ptr = None
-        self.ctx = None
-        self.ctx_deleter = None
-
-
 struct _CallResult(Movable):
     """Internal result holding either a Python value or a captured exception."""
 
@@ -425,205 +341,25 @@ struct _CallResult(Movable):
         self.error = error^
 
 
-struct _NativeEvalResult(
-    Copyable, Defaultable, Movable, TrivialRegisterPassable
-):
-    """Result of executing a native stage or fused native chain without the GIL."""
-
-    var value: NativeValue
-    var status: Int32
-
-    def __init__(out self):
-        self.value = NativeValue()
-        self.status = 0
-
-    def __init__(out self, value: NativeValue, status: Int32):
-        self.value = value
-        self.status = status
-
-
-@fieldwise_init
-struct _NativeOp(Copyable, Defaultable, Movable, TrivialRegisterPassable):
-    """Compact register-passable native execution op (no String or PythonObject refs)."""
-
-    var op_kind: Int32
-    var desc_kind: Int32
-    var fn_addr: Int
-    var ctx_addr: Int
-    var i_p0: Int64
-    var i_p1: Int64
-    var f_p0: Float64
-    var f_p1: Float64
-    var f_p2: Float64
-
-    def __init__(out self):
-        self.op_kind = _OP_CAPSULE
-        self.desc_kind = NATIVE_KIND_INT64
-        self.fn_addr = 0
-        self.ctx_addr = 0
-        self.i_p0 = 0
-        self.i_p1 = 0
-        self.f_p0 = 0.0
-        self.f_p1 = 0.0
-        self.f_p2 = 0.0
-
-    @staticmethod
-    def from_stage(stage: NativeStage) -> Self:
-        var fn_addr = 0
-        if case .some(p) = stage.descriptor.fn_ptr:
-            fn_addr = Int(p)
-        var ctx_addr = 0
-        if case .some(c) = stage.descriptor.ctx:
-            ctx_addr = Int(c)
-        return Self(
-            stage.op_kind,
-            stage.descriptor.kind,
-            fn_addr,
-            ctx_addr,
-            stage.i_p0,
-            stage.i_p1,
-            stage.f_p0,
-            stage.f_p1,
-            stage.f_p2,
-        )
-
-    @staticmethod
-    def from_descriptor(desc: NativeStageDescriptor) -> Self:
-        var fn_addr = 0
-        if case .some(p) = desc.fn_ptr:
-            fn_addr = Int(p)
-        var ctx_addr = 0
-        if case .some(c) = desc.ctx:
-            ctx_addr = Int(c)
-        return Self(
-            _OP_CAPSULE,
-            desc.kind,
-            fn_addr,
-            ctx_addr,
-            0,
-            0,
-            0.0,
-            0.0,
-            0.0,
-        )
-
-    @always_inline
-    def input_kind(self) -> Int32:
-        if self.op_kind == _OP_CAPSULE:
-            return self.desc_kind
-        if self.op_kind == _OP_INT_LINEAR or self.op_kind == _OP_CPU_WORK:
-            return NATIVE_KIND_INT64
-        if (
-            self.op_kind == _OP_FLOAT_LINEAR
-            or self.op_kind == _OP_FLOAT_POLY
-        ):
-            return NATIVE_KIND_FLOAT64
-        if self.op_kind == _OP_ARROW_INT_LINEAR:
-            return NATIVE_KIND_ARROW_INT64
-        return NATIVE_KIND_ARROW_FLOAT64
-
-    @always_inline
-    def uses_gpu(self) -> Bool:
-        if self.op_kind == _OP_ARROW_INT_LINEAR:
-            return self.f_p0 != 0.0
-        if (
-            self.op_kind == _OP_ARROW_FLOAT_LINEAR
-            or self.op_kind == _OP_ARROW_FLOAT_POLY
-        ):
-            return self.i_p0 != 0
-        return False
-
-    @always_inline
-    def is_builtin_gpu_float(self) -> Bool:
-        return (
-            self.op_kind == _OP_ARROW_FLOAT_LINEAR
-            or self.op_kind == _OP_ARROW_FLOAT_POLY
-        ) and self.i_p0 != 0
-
-    @always_inline
-    def is_short_pure_arith(self) -> Bool:
-        return (
-            self.op_kind == _OP_INT_LINEAR
-            or self.op_kind == _OP_FLOAT_LINEAR
-            or self.op_kind == _OP_FLOAT_POLY
-        )
-
-    @always_inline
-    def eval_native(self, input: NativeValue) -> _NativeEvalResult:
-        if self.op_kind == _OP_INT_LINEAR:
-            return _checked_int_linear(self.i_p0, self.i_p1, input.int_val)
-
-        if self.op_kind == _OP_FLOAT_LINEAR:
-            return _NativeEvalResult(
-                NativeValue.from_float(self.f_p0 * input.float_val + self.f_p1),
-                0,
-            )
-
-        if self.op_kind == _OP_FLOAT_POLY:
-            var x = input.float_val
-            var y = (self.f_p2 * x + self.f_p1) * x + self.f_p0
-            return _NativeEvalResult(NativeValue.from_float(y), 0)
-
-        if self.op_kind == _OP_CPU_WORK:
-            var state = UInt64(input.int_val) ^ UInt64(0x9E3779B97F4A7C15)
-            var iters = Int(self.i_p0)
-            for _ in range(iters):
-                state = (
-                    state * UInt64(6364136223846793005)
-                    + UInt64(1442695040888963407)
-                )
-                state ^= state >> 29
-            return _NativeEvalResult(
-                NativeValue.from_int(Int64(state & UInt64(0x7FFFFFFFFFFFFFFF))),
-                0,
-            )
-
-        if self.fn_addr == 0:
-            return _NativeEvalResult(NativeValue(), -1)
-
-        var raw_fn = OpaquePointer[MutUntrackedOrigin](
-            unsafe_from_address=self.fn_addr
-        )
-        var ctx_opt: Optional[OpaquePointer[MutUntrackedOrigin]] = None
-        if self.ctx_addr != 0:
-            ctx_opt = OpaquePointer[MutUntrackedOrigin](
-                unsafe_from_address=self.ctx_addr
-            )
-
-        if self.desc_kind == NATIVE_KIND_INT64:
-            var builtin_cap_fn: NativeIntFn = _capsule_int_linear_fn
-            var builtin_cap_opaque = Pointer(to=builtin_cap_fn).unsafe_bitcast[
-                OpaquePointer[MutUntrackedOrigin]
-            ]()[]
-            if self.fn_addr == Int(builtin_cap_opaque):
-                if case .some(raw_ctx) = ctx_opt:
-                    var p = raw_ctx.unsafe_bitcast[_IntLinearCtx]()
-                    return _checked_int_linear(
-                        p[].scale, p[].bias, input.int_val
-                    )
-                return _NativeEvalResult(
-                    NativeValue.from_int(input.int_val), 0
-                )
-            var int_fn = Pointer(to=raw_fn).unsafe_bitcast[NativeIntFn]()[]
-            var out_i = int_fn(input.int_val, ctx_opt)
-            return _NativeEvalResult(NativeValue.from_int(out_i), 0)
-
-        if self.desc_kind == NATIVE_KIND_FLOAT64:
-            var flt_fn = Pointer(to=raw_fn).unsafe_bitcast[NativeFloatFn]()[]
-            var out_f = flt_fn(input.float_val, ctx_opt)
-            return _NativeEvalResult(NativeValue.from_float(out_f), 0)
-
-        var val_fn = Pointer(to=raw_fn).unsafe_bitcast[NativeValueFn]()[]
-        var in_copy = input
-        var out_val = NativeValue()
-        var in_ptr = Pointer(to=in_copy).as_imm().unsafe_origin_cast[
-            ImmUntrackedOrigin
-        ]()
-        var out_ptr = Pointer(to=out_val).unsafe_origin_cast[
-            MutUntrackedOrigin
-        ]()
-        var status = val_fn(in_ptr, out_ptr, ctx_opt)
-        return _NativeEvalResult(out_val, status)
+def _native_op_from_stage(stage: NativeStage) -> _NativeOp:
+    """Convert a `NativeStage` into a compact register-passable `_NativeOp`."""
+    var fn_addr = 0
+    if case .some(p) = stage.descriptor.fn_ptr:
+        fn_addr = Int(p)
+    var ctx_addr = 0
+    if case .some(c) = stage.descriptor.ctx:
+        ctx_addr = Int(c)
+    return _NativeOp(
+        stage.op_kind,
+        stage.descriptor.kind,
+        fn_addr,
+        ctx_addr,
+        stage.i_p0,
+        stage.i_p1,
+        stage.f_p0,
+        stage.f_p1,
+        stage.f_p2,
+    )
 
 
 @fieldwise_init
@@ -744,7 +480,7 @@ def _release_exported_arrow_array(
             )
         )
         if Bool(owner_obj):
-            with GILAcquired(Python()):
+            with _ConditionalGILAcquired(Python()):
                 ref cpython = Python().cpython()
                 var saved_exc = cpython.PyErr_GetRaisedException()
                 cpython.Py_DecRef(owner_obj)
@@ -794,21 +530,217 @@ def _destroy_arrow_array_capsule(capsule: PyObjectPtr) abi("C"):
     _restore_raised_exception(saved_exc)
 
 
+def _arrow_buffer_getbuffer(
+    exporter: PyObjectPtr,
+    view: Pointer[Py_buffer, MutUntrackedOrigin],
+    flags: c_int,
+) abi("C") -> c_int:
+    """CPython `bf_getbuffer` slot exposing `ArrowBuffer` as a read-only 1D buffer."""
+    ref cpython = Python().cpython()
+    try:
+        var py_self = PythonObject(from_borrowed=exporter)
+        var self_ptr = _dual_downcast_ptr[ArrowBuffer, _TYPE_ID_ARROW_BUFFER](
+            py_self
+        )
+        if self_ptr[].ensure_host() != 0:
+            var err_type = cpython.get_error_global("PyExc_BufferError")
+            var msg = String("Failed to materialize device ArrowBuffer to host")
+            cpython.PyErr_SetString(err_type, msg.as_c_string_span().ptr())
+            return -1
+        var n = self_ptr[].num_elements()
+        var is_int = self_ptr[].kind == NATIVE_KIND_ARROW_INT64
+        var data_ptr: Optional[OpaquePointer[ImmUntrackedOrigin]] = None
+        if n > 0:
+            if is_int:
+                data_ptr = (
+                    self_ptr[].int_data.unsafe_ptr()
+                    .unsafe_bitcast[NoneType]()
+                    .as_imm()
+                    .unsafe_origin_cast[ImmUntrackedOrigin]()
+                )
+            else:
+                data_ptr = (
+                    self_ptr[].float_data.unsafe_ptr()
+                    .unsafe_bitcast[NoneType]()
+                    .as_imm()
+                    .unsafe_origin_cast[ImmUntrackedOrigin]()
+                )
+        return fill_readonly_1d_buffer(
+            exporter, view, flags, data_ptr, n, is_int
+        )
+    except e:
+        var err_type = cpython.get_error_global("PyExc_BufferError")
+        var msg = String(e)
+        cpython.PyErr_SetString(err_type, msg.as_c_string_span().ptr())
+        return -1
+
+
+def _arrow_buffer_releasebuffer(
+    exporter: PyObjectPtr,
+    view: Pointer[Py_buffer, MutUntrackedOrigin],
+) abi("C"):
+    """CPython `bf_releasebuffer` slot freeing `Py_buffer.internal`."""
+    release_readonly_1d_buffer(exporter, view)
+
+
+def _parse_arrow_target_dtype(
+    dtype_obj: PythonObject,
+) raises -> Tuple[Int32, Optional[PythonObject]]:
+    """Parse a target dtype string (`"float64"`, `"int64"`, or `"auto"`)."""
+    var dt_str = String(py=dtype_obj)
+    if dt_str == "int64" or dt_str == "int" or dt_str == "l":
+        return (NATIVE_KIND_ARROW_INT64, None)
+    if (
+        dt_str == "float64"
+        or dt_str == "float"
+        or dt_str == "g"
+        or dt_str == "d"
+    ):
+        return (NATIVE_KIND_ARROW_FLOAT64, None)
+    if dt_str == "auto":
+        return (-1, None)
+    return (
+        -1,
+        _make_py_error(
+            "ValueError",
+            String(
+                "Unsupported ArrowArray dtype '",
+                dt_str,
+                "'; expected 'float64', 'int64', or 'auto'",
+            ),
+        ),
+    )
+
+
+def _extract_factory_obj_and_dtype(
+    fn_name: String,
+    args: PythonObject,
+    kwargs: PythonObject,
+) raises -> Tuple[PythonObject, Int32, Optional[PythonObject]]:
+    """Parse `(obj, dtype='auto')` positional/keyword arguments for factory methods."""
+    var n_args = len(args)
+    var n_kwargs = len(kwargs) if Bool(kwargs._obj_ptr) else 0
+    if n_args < 1 or n_args > 2:
+        return (
+            Python.none(),
+            -1,
+            _make_py_error(
+                "TypeError",
+                String(fn_name, "() expected 1 or 2 positional arguments"),
+            ),
+        )
+    var obj = args[0]
+    var dtype_obj = PythonObject("auto")
+    if n_args == 2:
+        if n_kwargs > 0:
+            return (
+                Python.none(),
+                -1,
+                _make_py_error(
+                    "TypeError",
+                    String(fn_name, "() received duplicate dtype argument"),
+                ),
+            )
+        dtype_obj = args[1]
+    elif n_kwargs > 0:
+        var dtype_key = PythonObject("dtype")
+        if n_kwargs > 1 or dtype_key not in kwargs:
+            return (
+                Python.none(),
+                -1,
+                _make_py_error(
+                    "TypeError",
+                    String(fn_name, "() got an unexpected keyword argument"),
+                ),
+            )
+        dtype_obj = kwargs[dtype_key]
+
+    var parsed = _parse_arrow_target_dtype(dtype_obj)
+    if case .some(exc) = parsed[1]:
+        return (Python.none(), -1, exc)
+    return (obj, parsed[0], None)
+
+
+struct _DlpackDeviceOwner(Movable):
+    """Atomic ref-counted owner keeping an external non-CPU `DLManagedTensor` alive."""
+
+    var refcount: Atomic[Int64]
+    var managed_ptr: Pointer[DLManagedTensor, MutUntrackedOrigin]
+
+    def __init__(
+        out self, managed_ptr: Pointer[DLManagedTensor, MutUntrackedOrigin]
+    ):
+        self.refcount = Atomic[Int64](1)
+        self.managed_ptr = managed_ptr
+
+
+def _dlpack_dev_retain(
+    owner_ctx: Optional[OpaquePointer[MutUntrackedOrigin]]
+) abi("C"):
+    if case .some(ctx) = owner_ctx:
+        var p = ctx.unsafe_bitcast[_DlpackDeviceOwner]()
+        _ = p[].refcount.fetch_add[ordering=Ordering.relaxed](1)
+
+
+def _dlpack_dev_release(
+    owner_ctx: Optional[OpaquePointer[MutUntrackedOrigin]]
+) abi("C"):
+    if case .some(ctx) = owner_ctx:
+        var p = ctx.unsafe_bitcast[_DlpackDeviceOwner]()
+        if p[].refcount.fetch_sub[ordering=Ordering.acquire_release](1) == 1:
+            DLManagedTensor.invoke_deleter(p[].managed_ptr)
+            dealloc(
+                ThinAllocation(unsafe_owned_ptr=p).unsafe_with_layout(
+                    Layout[_DlpackDeviceOwner].single()
+                )
+            )
+
+
 struct ArrowBuffer(Copyable, Defaultable, Movable, Writable):
     """Contiguous native Mojo columnar buffer backing a `mostra.ArrowArray`."""
 
     var kind: Int32
     """Column kind (`NATIVE_KIND_ARROW_FLOAT64` or `NATIVE_KIND_ARROW_INT64`)."""
     var float_data: List[Float64]
-    """Contiguous `Float64` storage when `kind == NATIVE_KIND_ARROW_FLOAT64`."""
+    """Contiguous `Float64` storage when host-resident and `kind == NATIVE_KIND_ARROW_FLOAT64`."""
     var int_data: List[Int64]
-    """Contiguous `Int64` storage when `kind == NATIVE_KIND_ARROW_INT64`."""
+    """Contiguous `Int64` storage when host-resident and `kind == NATIVE_KIND_ARROW_INT64`."""
+    var is_device: Bool
+    """Whether data currently resides in GPU/device memory rather than host `List` storage."""
+    var dl_device_type: Int32
+    """DLPack `device_type` (`kDLCPU = 1`, `kDLCUDA = 2`, `kDLMetal = 8`, `kDLROCM = 10`)."""
+    var dl_device_id: Int32
+    """DLPack `device_id` ordinal."""
+    var dev_ptr_addr: Int
+    """Raw device data pointer address when `is_device == True`."""
+    var dev_length: Int
+    """Element count when `is_device == True`."""
+    var dev_dtype_bits: UInt8
+    """Element bit width on device (`32` for Metal float32, `64` for float64/int64)."""
+    var dev_owner_ctx: Optional[OpaquePointer[MutUntrackedOrigin]]
+    """Ref-counted device memory owner context."""
+    var dev_retain_fn: Optional[_DevRetainFn]
+    """C-ABI callback retaining `dev_owner_ctx` on `copy()`."""
+    var dev_release_fn: Optional[_DevReleaseFn]
+    """C-ABI callback releasing `dev_owner_ctx` on `__deinit__` / host materialization."""
+    var dev_copy_to_host_fn: Optional[_DevCopyToHostFn]
+    """C-ABI callback copying device memory to host `Float64` or `Int64` storage."""
 
     def __init__(out self):
         """Construct an empty `float64` `ArrowBuffer`."""
         self.kind = NATIVE_KIND_ARROW_FLOAT64
         self.float_data = List[Float64]()
         self.int_data = List[Int64]()
+        self.is_device = False
+        self.dl_device_type = kDLCPU
+        self.dl_device_id = 0
+        self.dev_ptr_addr = 0
+        self.dev_length = 0
+        self.dev_dtype_bits = 64
+        self.dev_owner_ctx = None
+        self.dev_retain_fn = None
+        self.dev_release_fn = None
+        self.dev_copy_to_host_fn = None
 
     def __init__(out self, *, var floats: List[Float64]):
         """Construct an `ArrowBuffer` owning `floats`.
@@ -819,6 +751,16 @@ struct ArrowBuffer(Copyable, Defaultable, Movable, Writable):
         self.kind = NATIVE_KIND_ARROW_FLOAT64
         self.float_data = floats^
         self.int_data = List[Int64]()
+        self.is_device = False
+        self.dl_device_type = kDLCPU
+        self.dl_device_id = 0
+        self.dev_ptr_addr = 0
+        self.dev_length = 0
+        self.dev_dtype_bits = 64
+        self.dev_owner_ctx = None
+        self.dev_retain_fn = None
+        self.dev_release_fn = None
+        self.dev_copy_to_host_fn = None
 
     def __init__(out self, *, var ints: List[Int64]):
         """Construct an `ArrowBuffer` owning `ints`.
@@ -829,9 +771,61 @@ struct ArrowBuffer(Copyable, Defaultable, Movable, Writable):
         self.kind = NATIVE_KIND_ARROW_INT64
         self.float_data = List[Float64]()
         self.int_data = ints^
+        self.is_device = False
+        self.dl_device_type = kDLCPU
+        self.dl_device_id = 0
+        self.dev_ptr_addr = 0
+        self.dev_length = 0
+        self.dev_dtype_bits = 64
+        self.dev_owner_ctx = None
+        self.dev_retain_fn = None
+        self.dev_release_fn = None
+        self.dev_copy_to_host_fn = None
+
+    def __init__(
+        out self,
+        *,
+        kind: Int32,
+        device_type: Int32,
+        device_id: Int32,
+        dev_ptr_addr: Int,
+        dev_length: Int,
+        dev_dtype_bits: UInt8,
+        dev_owner_ctx: Optional[OpaquePointer[MutUntrackedOrigin]],
+        dev_retain_fn: Optional[_DevRetainFn],
+        dev_release_fn: Optional[_DevReleaseFn],
+        dev_copy_to_host_fn: Optional[_DevCopyToHostFn],
+    ):
+        """Construct a device-resident `ArrowBuffer` owning one reference to `dev_owner_ctx`.
+
+        Args:
+            kind: Column kind (`NATIVE_KIND_ARROW_FLOAT64` or `NATIVE_KIND_ARROW_INT64`).
+            device_type: DLPack device type.
+            device_id: DLPack device ordinal.
+            dev_ptr_addr: Device memory address.
+            dev_length: Element count.
+            dev_dtype_bits: Element bit width on device (`32` or `64`).
+            dev_owner_ctx: Ref-counted device owner context.
+            dev_retain_fn: C-ABI retain callback.
+            dev_release_fn: C-ABI release callback.
+            dev_copy_to_host_fn: C-ABI device-to-host materialization callback.
+        """
+        self.kind = kind
+        self.float_data = List[Float64]()
+        self.int_data = List[Int64]()
+        self.is_device = True
+        self.dl_device_type = device_type
+        self.dl_device_id = device_id
+        self.dev_ptr_addr = dev_ptr_addr
+        self.dev_length = dev_length
+        self.dev_dtype_bits = dev_dtype_bits
+        self.dev_owner_ctx = dev_owner_ctx
+        self.dev_retain_fn = dev_retain_fn
+        self.dev_release_fn = dev_release_fn
+        self.dev_copy_to_host_fn = dev_copy_to_host_fn
 
     def __init__(out self, *, copy: Self):
-        """Copy constructor.
+        """Copy constructor (O(1) refcount bump for device-resident buffers).
 
         Args:
             copy: Existing `ArrowBuffer` to copy.
@@ -839,6 +833,45 @@ struct ArrowBuffer(Copyable, Defaultable, Movable, Writable):
         self.kind = copy.kind
         self.float_data = copy.float_data.copy()
         self.int_data = copy.int_data.copy()
+        self.is_device = copy.is_device
+        self.dl_device_type = copy.dl_device_type
+        self.dl_device_id = copy.dl_device_id
+        self.dev_ptr_addr = copy.dev_ptr_addr
+        self.dev_length = copy.dev_length
+        self.dev_dtype_bits = copy.dev_dtype_bits
+        self.dev_owner_ctx = copy.dev_owner_ctx
+        self.dev_retain_fn = copy.dev_retain_fn
+        self.dev_release_fn = copy.dev_release_fn
+        self.dev_copy_to_host_fn = copy.dev_copy_to_host_fn
+        if self.is_device:
+            if case .some(ret_fn) = self.dev_retain_fn:
+                ret_fn(self.dev_owner_ctx)
+
+    def __init__(out self, *, deinit move: Self):
+        """Move constructor transferring device ownership without refcount churn.
+
+        Args:
+            move: Source `ArrowBuffer`.
+        """
+        self.kind = move.kind
+        self.float_data = move.float_data^
+        self.int_data = move.int_data^
+        self.is_device = move.is_device
+        self.dl_device_type = move.dl_device_type
+        self.dl_device_id = move.dl_device_id
+        self.dev_ptr_addr = move.dev_ptr_addr
+        self.dev_length = move.dev_length
+        self.dev_dtype_bits = move.dev_dtype_bits
+        self.dev_owner_ctx = move.dev_owner_ctx
+        self.dev_retain_fn = move.dev_retain_fn
+        self.dev_release_fn = move.dev_release_fn
+        self.dev_copy_to_host_fn = move.dev_copy_to_host_fn
+
+    def __deinit__(deinit self):
+        """Release device-resident ownership if active."""
+        if self.is_device:
+            if case .some(rel_fn) = self.dev_release_fn:
+                rel_fn(self.dev_owner_ctx)
 
     @always_inline
     def num_elements(self) -> Int:
@@ -847,12 +880,85 @@ struct ArrowBuffer(Copyable, Defaultable, Movable, Writable):
         Returns:
             Element count.
         """
+        if self.is_device:
+            return self.dev_length
         if self.kind == NATIVE_KIND_ARROW_INT64:
             return len(self.int_data)
         return len(self.float_data)
 
+    def ensure_host(mut self) -> Int32:
+        """Materialize a device-resident buffer onto host memory if needed.
+
+        Returns:
+            `0` on success (or if already host-resident), non-zero error code otherwise.
+        """
+        if not self.is_device:
+            return 0
+        var n = self.dev_length
+        var is_int = self.kind == NATIVE_KIND_ARROW_INT64
+        if n > 0:
+            guard case .some(copy_fn) = self.dev_copy_to_host_fn else:
+                return -1
+            if is_int:
+                var ints = List[Int64](unsafe_uninit_length=n)
+                var out_opaque = (
+                    ints.unsafe_ptr()
+                    .unsafe_bitcast[NoneType]()
+                    .unsafe_origin_cast[MutUntrackedOrigin]()
+                )
+                var st = copy_fn(
+                    self.dev_owner_ctx,
+                    self.dev_ptr_addr,
+                    n,
+                    self.dev_dtype_bits,
+                    True,
+                    out_opaque,
+                )
+                if st != 0:
+                    return st
+                self.int_data = ints^
+                self.float_data.clear()
+            else:
+                var flts = List[Float64](unsafe_uninit_length=n)
+                var out_opaque = (
+                    flts.unsafe_ptr()
+                    .unsafe_bitcast[NoneType]()
+                    .unsafe_origin_cast[MutUntrackedOrigin]()
+                )
+                var st = copy_fn(
+                    self.dev_owner_ctx,
+                    self.dev_ptr_addr,
+                    n,
+                    self.dev_dtype_bits,
+                    False,
+                    out_opaque,
+                )
+                if st != 0:
+                    return st
+                self.float_data = flts^
+                self.int_data.clear()
+        else:
+            self.float_data.clear()
+            self.int_data.clear()
+
+        if case .some(rel_fn) = self.dev_release_fn:
+            rel_fn(self.dev_owner_ctx)
+        self.is_device = False
+        self.dl_device_type = kDLCPU
+        self.dl_device_id = 0
+        self.dev_ptr_addr = 0
+        self.dev_length = 0
+        self.dev_dtype_bits = 64
+        self.dev_owner_ctx = None
+        self.dev_retain_fn = None
+        self.dev_release_fn = None
+        self.dev_copy_to_host_fn = None
+        return 0
+
     def widen_to_float64(mut self):
         """Convert an `int64` `ArrowBuffer` in place to `float64`."""
+        if self.is_device:
+            _ = self.ensure_host()
         if self.kind == NATIVE_KIND_ARROW_FLOAT64:
             return
         var n = len(self.int_data)
@@ -926,31 +1032,78 @@ struct ArrowBuffer(Copyable, Defaultable, Movable, Writable):
         Raises:
             Error if unboxing or dtype validation fails.
         """
-        var dt_str = String(py=dtype_obj)
-        var target_kind: Int32
-        if dt_str == "int64" or dt_str == "int" or dt_str == "l":
-            target_kind = NATIVE_KIND_ARROW_INT64
-        elif dt_str == "float64" or dt_str == "float" or dt_str == "g":
-            target_kind = NATIVE_KIND_ARROW_FLOAT64
-        elif dt_str == "auto":
-            target_kind = -1
-        else:
-            return _restore_python_exception(
-                _make_py_error(
-                    "ValueError",
-                    String(
-                        "Unsupported ArrowArray dtype '",
-                        dt_str,
-                        "'; expected 'float64', 'int64', or 'auto'",
-                    ),
-                )
-            )
+        var parsed = _parse_arrow_target_dtype(dtype_obj)
+        if case .some(exc) = parsed[1]:
+            return _restore_python_exception(exc)
+        var target_kind = parsed[0]
 
         var unboxed = _unbox_for_arrow(values, target_kind)
         if case .some(exc) = unboxed[1]:
             return _restore_python_exception(exc)
         var buf = unboxed[0].copy()
-        return PythonObject(alloc=buf^)
+        return _dual_alloc_mojo_obj[ArrowBuffer, _TYPE_ID_ARROW_BUFFER](buf^)
+
+    @staticmethod
+    def from_buffer(
+        mut py_self: PythonObject,
+        mut args: PythonObject,
+        mut kwargs: PythonObject,
+    ) raises -> PythonObject:
+        """Construct an `ArrowBuffer` from a PEP 3118 buffer-protocol object.
+
+        Args:
+            py_self: Unused class/self handle for static method signature.
+            args: Positional arguments `(obj[, dtype])`.
+            kwargs: Optional keyword arguments (`dtype="auto"`).
+
+        Returns:
+            Allocated `mojo_mostra.ArrowBuffer` Python object.
+
+        Raises:
+            Error if argument parsing, buffer acquisition, or validation fails.
+        """
+        _ = py_self
+        var parsed = _extract_factory_obj_and_dtype(
+            "ArrowBuffer.from_buffer", args, kwargs
+        )
+        if case .some(exc) = parsed[2]:
+            return _restore_python_exception(exc)
+        var unboxed = _unbox_from_buffer(parsed[0], parsed[1])
+        if case .some(exc) = unboxed[1]:
+            return _restore_python_exception(exc)
+        var buf = unboxed[0].copy()
+        return _dual_alloc_mojo_obj[ArrowBuffer, _TYPE_ID_ARROW_BUFFER](buf^)
+
+    @staticmethod
+    def from_dlpack(
+        mut py_self: PythonObject,
+        mut args: PythonObject,
+        mut kwargs: PythonObject,
+    ) raises -> PythonObject:
+        """Construct an `ArrowBuffer` from a DLPack provider or `"dltensor"` PyCapsule.
+
+        Args:
+            py_self: Unused class/self handle for static method signature.
+            args: Positional arguments `(obj[, dtype])`.
+            kwargs: Optional keyword arguments (`dtype="auto"`).
+
+        Returns:
+            Allocated `mojo_mostra.ArrowBuffer` Python object.
+
+        Raises:
+            Error if argument parsing or DLPack consumption fails.
+        """
+        _ = py_self
+        var parsed = _extract_factory_obj_and_dtype(
+            "ArrowBuffer.from_dlpack", args, kwargs
+        )
+        if case .some(exc) = parsed[2]:
+            return _restore_python_exception(exc)
+        var unboxed = _unbox_from_dlpack(parsed[0], parsed[1])
+        if case .some(exc) = unboxed[1]:
+            return _restore_python_exception(exc)
+        var buf = unboxed[0].copy()
+        return _dual_alloc_mojo_obj[ArrowBuffer, _TYPE_ID_ARROW_BUFFER](buf^)
 
     @staticmethod
     def length(
@@ -992,7 +1145,7 @@ struct ArrowBuffer(Copyable, Defaultable, Movable, Writable):
     def nbytes(
         self_ptr: Pointer[Self, MutAnyOrigin]
     ) raises -> PythonObject:
-        """Return total data buffer size in bytes (`length * 8`).
+        """Return total data buffer size in bytes (`length * itemsize`).
 
         Args:
             self_ptr: Pointer to self.
@@ -1003,6 +1156,10 @@ struct ArrowBuffer(Copyable, Defaultable, Movable, Writable):
         Raises:
             Error if Python int construction fails.
         """
+        if self_ptr[].is_device:
+            return PythonObject(
+                self_ptr[].dev_length * (Int(self_ptr[].dev_dtype_bits) // 8)
+            )
         return PythonObject(self_ptr[].num_elements() * 8)
 
     @staticmethod
@@ -1020,6 +1177,10 @@ struct ArrowBuffer(Copyable, Defaultable, Movable, Writable):
         Raises:
             Error if Python int construction fails.
         """
+        if self_ptr[].is_device:
+            return PythonObject(
+                self_ptr[].dev_ptr_addr if self_ptr[].dev_length > 0 else 0
+            )
         var n = self_ptr[].num_elements()
         if n == 0:
             return PythonObject(0)
@@ -1046,6 +1207,13 @@ struct ArrowBuffer(Copyable, Defaultable, Movable, Writable):
         var idx_res = _extract_int64_arg(idx_obj, "index")
         if case .some(exc) = idx_res[1]:
             return _restore_python_exception(exc)
+        if self_ptr[].ensure_host() != 0:
+            return _restore_python_exception(
+                _make_py_error(
+                    "RuntimeError",
+                    "Failed to copy device ArrowBuffer to host",
+                )
+            )
         var n = self_ptr[].num_elements()
         var idx = Int(idx_res[0])
         if idx < 0:
@@ -1091,6 +1259,13 @@ struct ArrowBuffer(Copyable, Defaultable, Movable, Writable):
             return _restore_python_exception(
                 _make_py_error("ValueError", "slice step cannot be zero")
             )
+        if self_ptr[].ensure_host() != 0:
+            return _restore_python_exception(
+                _make_py_error(
+                    "RuntimeError",
+                    "Failed to copy device ArrowBuffer to host",
+                )
+            )
         if self_ptr[].kind == NATIVE_KIND_ARROW_INT64:
             var out_i = List[Int64]()
             var cur = start
@@ -1103,7 +1278,9 @@ struct ArrowBuffer(Copyable, Defaultable, Movable, Writable):
                     out_i.append(self_ptr[].int_data[cur])
                     cur += step
             var b_i = ArrowBuffer(ints=out_i^)
-            return PythonObject(alloc=b_i^)
+            return _dual_alloc_mojo_obj[ArrowBuffer, _TYPE_ID_ARROW_BUFFER](
+                b_i^
+            )
 
         var out_f = List[Float64]()
         var cur = start
@@ -1116,7 +1293,7 @@ struct ArrowBuffer(Copyable, Defaultable, Movable, Writable):
                 out_f.append(self_ptr[].float_data[cur])
                 cur += step
         var b_f = ArrowBuffer(floats=out_f^)
-        return PythonObject(alloc=b_f^)
+        return _dual_alloc_mojo_obj[ArrowBuffer, _TYPE_ID_ARROW_BUFFER](b_f^)
 
     @staticmethod
     def to_list(
@@ -1133,6 +1310,13 @@ struct ArrowBuffer(Copyable, Defaultable, Movable, Writable):
         Raises:
             Error if list construction fails.
         """
+        if self_ptr[].ensure_host() != 0:
+            return _restore_python_exception(
+                _make_py_error(
+                    "RuntimeError",
+                    "Failed to copy device ArrowBuffer to host",
+                )
+            )
         ref cpython = Python().cpython()
         var n = self_ptr[].num_elements()
         var list_ptr = cpython.PyList_New(Py_ssize_t(n))
@@ -1169,7 +1353,14 @@ struct ArrowBuffer(Copyable, Defaultable, Movable, Writable):
         Raises:
             Error if capsule allocation fails.
         """
-        var self_ptr = py_self.downcast_value_ptr[Self]()
+        var self_ptr = _dual_downcast_ptr[Self, _TYPE_ID_ARROW_BUFFER](py_self)
+        if self_ptr[].ensure_host() != 0:
+            return _restore_python_exception(
+                _make_py_error(
+                    "RuntimeError",
+                    "Failed to copy device ArrowBuffer to host",
+                )
+            )
         var n = self_ptr[].num_elements()
         var is_int = self_ptr[].kind == NATIVE_KIND_ARROW_INT64
         var fmt_ptr = (
@@ -1298,6 +1489,184 @@ struct ArrowBuffer(Copyable, Defaultable, Movable, Writable):
         _ = cpython.PyTuple_SetItem(tp_ptr, 1, arr_cap^.steal_data())
         return PythonObject(from_owned=tp_ptr)
 
+    @staticmethod
+    def export_dlpack(py_self: PythonObject) raises -> PythonObject:
+        """Export a `"dltensor"` DLPack `PyCapsule` sharing this buffer's memory.
+
+        Args:
+            py_self: Python object handle for `self`.
+
+        Returns:
+            Unconsumed `"dltensor"` `PyCapsule`.
+
+        Raises:
+            Error if capsule allocation fails.
+        """
+        var self_ptr = _dual_downcast_ptr[Self, _TYPE_ID_ARROW_BUFFER](py_self)
+        var n = self_ptr[].num_elements()
+        var is_int = self_ptr[].kind == NATIVE_KIND_ARROW_INT64
+        var dtype_code = kDLInt if is_int else kDLFloat
+        if self_ptr[].is_device:
+            var dev_ptr: Optional[OpaquePointer[MutUntrackedOrigin]] = None
+            if n > 0 and self_ptr[].dev_ptr_addr != 0:
+                dev_ptr = OpaquePointer[MutUntrackedOrigin](
+                    unsafe_from_address=self_ptr[].dev_ptr_addr
+                )
+            return export_dlpack_capsule(
+                py_self._obj_ptr,
+                dev_ptr,
+                n,
+                self_ptr[].dl_device_type,
+                self_ptr[].dl_device_id,
+                dtype_code,
+                self_ptr[].dev_dtype_bits,
+            )
+
+        var data_ptr: Optional[OpaquePointer[MutUntrackedOrigin]] = None
+        if n > 0:
+            if is_int:
+                data_ptr = (
+                    self_ptr[].int_data.unsafe_ptr()
+                    .unsafe_bitcast[NoneType]()
+                    .unsafe_origin_cast[MutUntrackedOrigin]()
+                )
+            else:
+                data_ptr = (
+                    self_ptr[].float_data.unsafe_ptr()
+                    .unsafe_bitcast[NoneType]()
+                    .unsafe_origin_cast[MutUntrackedOrigin]()
+                )
+        return export_dlpack_capsule(
+            py_self._obj_ptr,
+            data_ptr,
+            n,
+            kDLCPU,
+            Int32(0),
+            dtype_code,
+            UInt8(64),
+        )
+
+    @staticmethod
+    def dlpack_device(
+        self_ptr: Pointer[Self, MutAnyOrigin]
+    ) raises -> PythonObject:
+        """Return `(device_type, device_id)` for this buffer's DLPack residency.
+
+        Args:
+            self_ptr: Pointer to self.
+
+        Returns:
+            Python 2-tuple `(device_type, device_id)`.
+
+        Raises:
+            Error if tuple creation fails.
+        """
+        if self_ptr[].is_device:
+            return Python.tuple(
+                Int(self_ptr[].dl_device_type), Int(self_ptr[].dl_device_id)
+            )
+        return Python.tuple(Int(kDLCPU), 0)
+
+    @staticmethod
+    def __dlpack__(
+        mut py_self: PythonObject,
+        mut args: PythonObject,
+        mut kwargs: PythonObject,
+    ) raises -> PythonObject:
+        """Implement Python `__dlpack__(*, stream=None, max_version=None, dl_device=None, copy=None)`.
+
+        Args:
+            py_self: Python object handle for `self`.
+            args: Positional arguments (must be empty).
+            kwargs: Optional keyword arguments (`stream`, `max_version`, `dl_device`, `copy`).
+
+        Returns:
+            Unconsumed `"dltensor"` `PyCapsule`.
+
+        Raises:
+            Error on invalid arguments or unsupported target device.
+        """
+        if len(args) > 0:
+            return _restore_python_exception(
+                _make_py_error(
+                    "TypeError",
+                    "ArrowBuffer.__dlpack__() takes no positional arguments",
+                )
+            )
+        var target_obj = py_self
+        if Bool(kwargs._obj_ptr) and len(kwargs) > 0:
+            var self_ptr = _dual_downcast_ptr[Self, _TYPE_ID_ARROW_BUFFER](py_self)
+            var dl_dev_key = PythonObject("dl_device")
+            if dl_dev_key in kwargs:
+                var dev = kwargs[dl_dev_key]
+                if Bool(dev != Python.none()):
+                    if len(dev) != 2:
+                        return _restore_python_exception(
+                            _make_py_error(
+                                "ValueError",
+                                "dl_device must be a (device_type, device_id) 2-tuple",
+                            )
+                        )
+                    var req_type = Int(py=dev[0])
+                    var req_id = Int(py=dev[1])
+                    if self_ptr[].is_device:
+                        if req_type == Int(kDLCPU) and req_id == 0:
+                            var cloned = self_ptr[].copy()
+                            if cloned.ensure_host() != 0:
+                                return _restore_python_exception(
+                                    _make_py_error(
+                                        "RuntimeError",
+                                        "Failed to copy device ArrowBuffer to host",
+                                    )
+                                )
+                            target_obj = _dual_alloc_mojo_obj[
+                                ArrowBuffer, _TYPE_ID_ARROW_BUFFER
+                            ](cloned^)
+                        elif (
+                            req_type != Int(self_ptr[].dl_device_type)
+                            or req_id != Int(self_ptr[].dl_device_id)
+                        ):
+                            return _restore_python_exception(
+                                _make_py_error(
+                                    "ValueError",
+                                    "Requested dl_device does not match ArrowBuffer device",
+                                )
+                            )
+                    elif req_type != Int(kDLCPU) or req_id != 0:
+                        return _restore_python_exception(
+                            _make_py_error(
+                                "ValueError",
+                                "ArrowBuffer only supports CPU DLPack device (1, 0)",
+                            )
+                        )
+            var copy_key = PythonObject("copy")
+            if copy_key in kwargs:
+                var copy_flag = kwargs[copy_key]
+                if Bool(copy_flag != Python.none()) and Bool(copy_flag):
+                    if target_obj._obj_ptr == py_self._obj_ptr:
+                        var cloned = self_ptr[].copy()
+                        target_obj = _dual_alloc_mojo_obj[
+                            ArrowBuffer, _TYPE_ID_ARROW_BUFFER
+                        ](cloned^)
+        return Self.export_dlpack(target_obj)
+
+    @staticmethod
+    def __dlpack_device__(
+        self_ptr: Pointer[Self, MutAnyOrigin]
+    ) raises -> PythonObject:
+        """Implement Python `__dlpack_device__() -> (1, 0)`.
+
+        Args:
+            self_ptr: Pointer to self.
+
+        Returns:
+            Python 2-tuple `(1, 0)`.
+
+        Raises:
+            Error if tuple creation fails.
+        """
+        return Self.dlpack_device(self_ptr)
+
 
 struct _ArrowEvalResult(Copyable, Defaultable, Movable):
     """Result of evaluating an Arrow native stage or fused Arrow chain without the GIL."""
@@ -1317,92 +1686,9 @@ struct _ArrowEvalResult(Copyable, Defaultable, Movable):
         self.buffer = copy.buffer.copy()
         self.status = copy.status
 
-
-def _restore_raised_exception(exc_ptr: PyObjectPtr):
-    """Set CPython's active exception pointer directly (stealing `exc_ptr`)."""
-    try:
-        var cache = _CAPI_CACHE.get_or_create_ptr()
-        if cache[].has_set_raised_exc:
-            cache[].set_raised_exc(exc_ptr)
-            return
-    except:
-        pass
-    ref cpython = Python().cpython()
-    if Bool(exc_ptr):
-        var exc_type = cpython.PyObject_Type(exc_ptr)
-        var restore_fn = cpython.lib.borrow().get_function[
-            def(PyObjectPtr, PyObjectPtr, PyObjectPtr) thin abi("C") -> None
-        ]("PyErr_Restore")
-        restore_fn(exc_type, exc_ptr, PyObjectPtr())
-    else:
-        cpython.PyErr_Clear()
-
-
-def _pycapsule_is_valid(capsule: PyObjectPtr, var name: String) -> Bool:
-    """Return True if `capsule` is a valid PyCapsule with the given `name`."""
-    if not Bool(capsule):
-        return False
-    ref cpython = Python().cpython()
-    var fn_ptr = cpython.lib.borrow().get_function[
-        def(
-            PyObjectPtr, Pointer[c_char, ImmUntrackedOrigin]
-        ) thin abi("C") -> c_int
-    ]("PyCapsule_IsValid")
-    var valid = (
-        fn_ptr(
-            capsule,
-            name.as_c_string_span()
-            .ptr()
-            .unsafe_origin_cast[ImmUntrackedOrigin](),
-        )
-        != 0
-    )
-    keep(name)
-    return valid
-
-
-def _get_exc_global(exc_name: String) -> PyObjectPtr:
-    """Look up a CPython `PyExc_*` global pointer without importing `builtins`."""
-    ref cpython = Python().cpython()
-    if exc_name == "TypeError":
-        return cpython.get_error_global("PyExc_TypeError")
-    if exc_name == "ValueError":
-        return cpython.get_error_global("PyExc_ValueError")
-    if exc_name == "OverflowError":
-        return cpython.get_error_global("PyExc_OverflowError")
-    if exc_name == "IndexError":
-        return cpython.get_error_global("PyExc_IndexError")
-    if exc_name == "RuntimeError":
-        return cpython.get_error_global("PyExc_RuntimeError")
-    return cpython.get_error_global("PyExc_Exception")
-
-
-def _make_py_error(exc_name: String, message: String) -> PythonObject:
-    """Create a Python exception instance directly via CPython C-API while holding the GIL."""
-    ref cpython = Python().cpython()
-    var exc_type = _get_exc_global(exc_name)
-    var msg_ptr = cpython.PyUnicode_DecodeUTF8(message)
-    if Bool(msg_ptr):
-        var msg_obj = PythonObject(from_owned=msg_ptr)
-        try:
-            var cache = _CAPI_CACHE.get_or_create_ptr()
-            if cache[].has_call_one_arg:
-                var exc_ptr = cache[].call_one_arg(exc_type, msg_obj._obj_ptr)
-                if Bool(exc_ptr):
-                    return PythonObject(from_owned=exc_ptr)
-                var raised_ptr = cpython.PyErr_GetRaisedException()
-                if Bool(raised_ptr):
-                    return PythonObject(from_owned=raised_ptr)
-        except:
-            pass
-
-    # Fallback: construct exception via PyErr_SetString + PyErr_GetRaisedException
-    var msg_copy = message
-    cpython.PyErr_SetString(exc_type, msg_copy.as_c_string_span().ptr())
-    var fallback_ptr = cpython.PyErr_GetRaisedException()
-    if Bool(fallback_ptr):
-        return PythonObject(from_owned=fallback_ptr)
-    return PythonObject(from_owned=PyObjectPtr())
+    def take_buffer(deinit self) -> ArrowBuffer:
+        """Consume this result and move out the owned `ArrowBuffer` without copying."""
+        return self.buffer^
 
 
 def _extract_int64_arg(
@@ -1411,7 +1697,7 @@ def _extract_int64_arg(
     """Extract an `Int64` argument while rejecting `bool` and preserving `OverflowError`."""
     ref cpython = Python().cpython()
     var ptr = py_val._obj_ptr
-    if cpython.PyBool_Check(ptr) != 0 or cpython.PyLong_Check(ptr) == 0:
+    if _py_bool_check(ptr) or not _py_long_check(ptr):
         return (
             Int64(0),
             _make_py_error(
@@ -1426,16 +1712,6 @@ def _extract_int64_arg(
     return (Int64(v), None)
 
 
-def _checked_int_linear(
-    scale: Int64, bias: Int64, x: Int64
-) -> _NativeEvalResult:
-    """Evaluate `scale * x + bias` in `Int128` and report `Int64` overflow."""
-    var acc = Int128(scale) * Int128(x) + Int128(bias)
-    if acc < Int128(Int64.min) or acc > Int128(Int64.max):
-        return _NativeEvalResult(NativeValue(), _NATIVE_STATUS_OVERFLOW)
-    return _NativeEvalResult(NativeValue.from_int(Int64(acc)), 0)
-
-
 def _unbox_for_native(
     py_val: PythonObject, expected_kind: Int32
 ) -> Tuple[NativeValue, Optional[PythonObject]]:
@@ -1444,7 +1720,7 @@ def _unbox_for_native(
     var ptr = py_val._obj_ptr
 
     if expected_kind == NATIVE_KIND_INT64:
-        if cpython.PyBool_Check(ptr) != 0 or cpython.PyLong_Check(ptr) == 0:
+        if _py_bool_check(ptr) or not _py_long_check(ptr):
             return (
                 NativeValue(),
                 _make_py_error(
@@ -1459,8 +1735,8 @@ def _unbox_for_native(
         return (NativeValue.from_int(Int64(v)), None)
 
     if expected_kind == NATIVE_KIND_FLOAT64:
-        if cpython.PyBool_Check(ptr) != 0 or (
-            cpython.PyFloat_Check(ptr) == 0 and cpython.PyLong_Check(ptr) == 0
+        if _py_bool_check(ptr) or (
+            not _py_float_check(ptr) and not _py_long_check(ptr)
         ):
             return (
                 NativeValue(),
@@ -1476,16 +1752,16 @@ def _unbox_for_native(
         return (NativeValue.from_float(Float64(d)), None)
 
     # NATIVE_KIND_VALUE accepts bool, int, or float
-    if cpython.PyBool_Check(ptr) != 0:
+    if _py_bool_check(ptr):
         var b = cpython.PyLong_AsSsize_t(ptr)
         return (NativeValue.from_bool(b != 0), None)
-    if cpython.PyLong_Check(ptr) != 0:
+    if _py_long_check(ptr):
         var v = cpython.PyLong_AsSsize_t(ptr)
         if v == Py_ssize_t(-1) and cpython.PyErr_Occurred():
             var exc_ptr = cpython.PyErr_GetRaisedException()
             return (NativeValue(), PythonObject(from_owned=exc_ptr))
         return (NativeValue.from_int(Int64(v)), None)
-    if cpython.PyFloat_Check(ptr) != 0:
+    if _py_float_check(ptr):
         var d = cpython.PyFloat_AsDouble(ptr)
         if d == -1.0 and cpython.PyErr_Occurred():
             var exc_ptr = cpython.PyErr_GetRaisedException()
@@ -1710,39 +1986,298 @@ def _unbox_from_arrow_c_capsules(
     return (result_buf^, None)
 
 
-def _unbox_for_arrow(
-    py_val: PythonObject, expected_kind: Int32
+def _unbox_from_buffer(
+    obj: PythonObject, expected_kind: Int32
 ) -> Tuple[ArrowBuffer, Optional[PythonObject]]:
-    """Extract an `ArrowBuffer` from `ArrowArray`, `__arrow_c_array__`, or a sequence."""
-    # 1. Fast path: direct ArrowBuffer or wrapper with `_buffer`
-    try:
-        if case .some(ab_ptr) = py_val._try_downcast_value[ArrowBuffer]():
-            if (
-                expected_kind == NATIVE_KIND_ARROW_INT64
-                and ab_ptr[].kind != NATIVE_KIND_ARROW_INT64
-            ):
+    """Extract an `ArrowBuffer` from any PEP 3118 / PEP 688 buffer provider."""
+    var view = _PyBufferView()
+    var acq_res = view.acquire(obj)
+    if case .some(exc) = acq_res[1]:
+        return (ArrowBuffer(), exc)
+    if not acq_res[0]:
+        return (
+            ArrowBuffer(),
+            _make_py_error(
+                "TypeError",
+                "from_buffer() requires an object supporting the Python buffer protocol",
+            ),
+        )
+    var n = view.length()
+    var dk = view.dtype_kind()
+
+    if expected_kind == NATIVE_KIND_ARROW_INT64:
+        if dk != BUF_DTYPE_INT64:
+            view.release()
+            return (
+                ArrowBuffer(),
+                _make_py_error(
+                    "TypeError",
+                    "NativeStage (arrow_int64) expected an int64 buffer or sequence",
+                ),
+            )
+        if n == 0:
+            view.release()
+            return (ArrowBuffer(ints=List[Int64]()), None)
+        var ints = copy_i64_from_ptr(view.as_int64_ptr().value(), n)
+        view.release()
+        return (ArrowBuffer(ints=ints^), None)
+
+    var out_is_int = expected_kind < 0 and dk == BUF_DTYPE_INT64
+    if out_is_int:
+        if n == 0:
+            view.release()
+            return (ArrowBuffer(ints=List[Int64]()), None)
+        var ints = copy_i64_from_ptr(view.as_int64_ptr().value(), n)
+        view.release()
+        return (ArrowBuffer(ints=ints^), None)
+
+    if n == 0:
+        view.release()
+        return (ArrowBuffer(floats=List[Float64]()), None)
+
+    if dk == BUF_DTYPE_FLOAT64:
+        var flts = copy_f64_from_ptr(view.as_float64_ptr().value(), n)
+        view.release()
+        return (ArrowBuffer(floats=flts^), None)
+    if dk == BUF_DTYPE_FLOAT32:
+        var flts = widen_f32_to_f64(view.as_float32_ptr().value(), n)
+        view.release()
+        return (ArrowBuffer(floats=flts^), None)
+
+    var src_i = view.as_int64_ptr().value()
+    var flts = List[Float64](unsafe_uninit_length=n)
+    for i in range(n):
+        flts[i] = Float64(src_i[unsafe_offset=i])
+    view.release()
+    return (ArrowBuffer(floats=flts^), None)
+
+
+def _unbox_from_dlpack(
+    obj_or_cap: PythonObject, expected_kind: Int32
+) -> Tuple[ArrowBuffer, Optional[PythonObject]]:
+    """Extract an `ArrowBuffer` from a `__dlpack__` provider or `'dltensor'` PyCapsule."""
+    ref cpython = Python().cpython()
+    var cap: PythonObject
+    if cpython.PyObject_HasAttrString(obj_or_cap._obj_ptr, "__dlpack__") != 0:
+        try:
+            cap = obj_or_cap.__dlpack__()
+        except:
+            if cpython.PyErr_Occurred():
+                var exc_ptr = cpython.PyErr_GetRaisedException()
+                return (ArrowBuffer(), PythonObject(from_owned=exc_ptr))
+            return (
+                ArrowBuffer(),
+                _make_py_error("TypeError", "Failed to call __dlpack__()"),
+            )
+    else:
+        cap = obj_or_cap
+
+    var dl = _DLPackConsumer()
+    if case .some(exc) = dl.consume_capsule(cap):
+        return (ArrowBuffer(), exc)
+
+    var dk = dl.dtype_kind()
+    var is_src_int = dk == BUF_DTYPE_INT64 or dk == BUF_DTYPE_INT32
+    if expected_kind == NATIVE_KIND_ARROW_INT64 and not is_src_int:
+        dl.release()
+        return (
+            ArrowBuffer(),
+            _make_py_error(
+                "TypeError",
+                "NativeStage (arrow_int64) expected an integer DLPack tensor",
+            ),
+        )
+
+    var out_is_int = expected_kind == NATIVE_KIND_ARROW_INT64 or (
+        expected_kind < 0 and is_src_int
+    )
+    var n = dl.length()
+
+    if not dl.is_cpu_accessible():
+        var dev_t = dl.device_type()
+        var dev_id = dl.device_id()
+        var has_gpu_accel = False
+        var copy_to_host_fn: Optional[_DevCopyToHostFn] = None
+        try:
+            var cache = _CAPI_CACHE.get_or_create_ptr()
+            has_gpu_accel = cache[].has_gpu_backend
+            copy_to_host_fn = cache[].gpu_copy_to_host_fn
+        except:
+            pass
+
+        var supported_dev = (
+            dev_t == kDLCUDA or dev_t == kDLMetal or dev_t == kDLROCM
+        )
+        if not has_gpu_accel or not supported_dev:
+            dl.release()
+            return (
+                ArrowBuffer(),
+                _make_py_error(
+                    "ValueError",
+                    String(
+                        "Unsupported non-CPU DLPack device_type=",
+                        Int(dev_t),
+                        " (CPU devices 1, 3, 13 supported)",
+                    ),
+                ),
+            )
+
+        var bits: UInt8 = 64
+        if out_is_int:
+            if dk != BUF_DTYPE_INT64:
+                dl.release()
                 return (
                     ArrowBuffer(),
                     _make_py_error(
                         "TypeError",
-                        "NativeStage (arrow_int64) expected an integer Arrow array or sequence",
+                        "Device-resident DLPack arrow_int64 requires int64 tensor",
                     ),
                 )
-            var copied = ab_ptr[].copy()
-            if (
-                expected_kind == NATIVE_KIND_ARROW_FLOAT64
-                and copied.kind == NATIVE_KIND_ARROW_INT64
-            ):
-                copied.widen_to_float64()
-            return (copied^, None)
-    except:
-        pass
+        else:
+            if dk == BUF_DTYPE_FLOAT32:
+                bits = 32
+            elif dk == BUF_DTYPE_FLOAT64:
+                bits = 64
+            else:
+                dl.release()
+                return (
+                    ArrowBuffer(),
+                    _make_py_error(
+                        "TypeError",
+                        "Device-resident DLPack float tensor must be float32 or float64",
+                    ),
+                )
+
+        if n == 0:
+            dl.release()
+            return (
+                ArrowBuffer(
+                    kind=(
+                        NATIVE_KIND_ARROW_INT64 if out_is_int else NATIVE_KIND_ARROW_FLOAT64
+                    ),
+                    device_type=dev_t,
+                    device_id=dev_id,
+                    dev_ptr_addr=0,
+                    dev_length=0,
+                    dev_dtype_bits=bits,
+                    dev_owner_ctx=None,
+                    dev_retain_fn=None,
+                    dev_release_fn=None,
+                    dev_copy_to_host_fn=copy_to_host_fn,
+                ),
+                None,
+            )
+
+        var mp = dl._managed_ptr.value()
+        dl._managed_ptr = None
+        var owner_alloc = alloc(Layout[_DlpackDeviceOwner].single())
+        var owner_ptr = owner_alloc^.unsafe_leak()
+        owner_ptr.write(_DlpackDeviceOwner(mp))
+        var owner_opaque = (
+            owner_ptr.unsafe_bitcast[NoneType]()
+            .unsafe_origin_cast[MutUntrackedOrigin]()
+        )
+        return (
+            ArrowBuffer(
+                kind=(
+                    NATIVE_KIND_ARROW_INT64 if out_is_int else NATIVE_KIND_ARROW_FLOAT64
+                ),
+                device_type=dev_t,
+                device_id=dev_id,
+                dev_ptr_addr=dl.data_addr(),
+                dev_length=n,
+                dev_dtype_bits=bits,
+                dev_owner_ctx=Optional[OpaquePointer[MutUntrackedOrigin]](
+                    owner_opaque
+                ),
+                dev_retain_fn=Optional[_DevRetainFn](_dlpack_dev_retain),
+                dev_release_fn=Optional[_DevReleaseFn](_dlpack_dev_release),
+                dev_copy_to_host_fn=copy_to_host_fn,
+            ),
+            None,
+        )
+
+    if n == 0:
+        dl.release()
+        if out_is_int:
+            return (ArrowBuffer(ints=List[Int64]()), None)
+        return (ArrowBuffer(floats=List[Float64]()), None)
+
+    var raw = OpaquePointer[ImmUntrackedOrigin](
+        unsafe_from_address=dl.data_addr()
+    )
+    var result_buf: ArrowBuffer
+    if out_is_int:
+        if dk == BUF_DTYPE_INT64:
+            result_buf = ArrowBuffer(
+                ints=copy_i64_from_ptr(raw.unsafe_bitcast[Int64](), n)
+            )
+        else:
+            var src_i32 = raw.unsafe_bitcast[Int32]()
+            var ints = List[Int64](unsafe_uninit_length=n)
+            for i in range(n):
+                ints[i] = Int64(src_i32[unsafe_offset=i])
+            result_buf = ArrowBuffer(ints=ints^)
+    else:
+        if dk == BUF_DTYPE_FLOAT64:
+            result_buf = ArrowBuffer(
+                floats=copy_f64_from_ptr(raw.unsafe_bitcast[Float64](), n)
+            )
+        elif dk == BUF_DTYPE_FLOAT32:
+            result_buf = ArrowBuffer(
+                floats=widen_f32_to_f64(raw.unsafe_bitcast[Float32](), n)
+            )
+        elif dk == BUF_DTYPE_INT64:
+            var src_i64 = raw.unsafe_bitcast[Int64]()
+            var flts = List[Float64](unsafe_uninit_length=n)
+            for i in range(n):
+                flts[i] = Float64(src_i64[unsafe_offset=i])
+            result_buf = ArrowBuffer(floats=flts^)
+        else:
+            var src_i32 = raw.unsafe_bitcast[Int32]()
+            var flts = List[Float64](unsafe_uninit_length=n)
+            for i in range(n):
+                flts[i] = Float64(src_i32[unsafe_offset=i])
+            result_buf = ArrowBuffer(floats=flts^)
+
+    dl.release()
+    return (result_buf^, None)
+
+
+def _unbox_for_arrow(
+    py_val: PythonObject, expected_kind: Int32
+) -> Tuple[ArrowBuffer, Optional[PythonObject]]:
+    """Extract an `ArrowBuffer` from `ArrowArray`, `__arrow_c_array__`, buffer, DLPack, or a sequence."""
+    # 1. Fast path: direct ArrowBuffer or wrapper with `_buffer`
+    if case .some(ab_ptr) = _dual_try_downcast[
+        ArrowBuffer, _TYPE_ID_ARROW_BUFFER
+    ](py_val):
+        if (
+            expected_kind == NATIVE_KIND_ARROW_INT64
+            and ab_ptr[].kind != NATIVE_KIND_ARROW_INT64
+        ):
+            return (
+                ArrowBuffer(),
+                _make_py_error(
+                    "TypeError",
+                    "NativeStage (arrow_int64) expected an integer Arrow array or sequence",
+                ),
+            )
+        var copied = ab_ptr[].copy()
+        if (
+            expected_kind == NATIVE_KIND_ARROW_FLOAT64
+            and copied.kind == NATIVE_KIND_ARROW_INT64
+        ):
+            copied.widen_to_float64()
+        return (copied^, None)
 
     ref cpython = Python().cpython()
     if cpython.PyObject_HasAttrString(py_val._obj_ptr, "_buffer") != 0:
         try:
             var inner_obj = py_val._buffer
-            if case .some(ab_ptr) = inner_obj._try_downcast_value[ArrowBuffer]():
+            if case .some(ab_ptr) = _dual_try_downcast[
+                ArrowBuffer, _TYPE_ID_ARROW_BUFFER
+            ](inner_obj):
                 if (
                     expected_kind == NATIVE_KIND_ARROW_INT64
                     and ab_ptr[].kind != NATIVE_KIND_ARROW_INT64
@@ -1803,6 +2338,14 @@ def _unbox_for_arrow(
             ),
         )
 
+    # 4. PEP 3118 / PEP 688 Buffer Protocol (NumPy, memoryview, array.array, etc.)
+    if has_buffer_protocol(py_val):
+        return _unbox_from_buffer(py_val, expected_kind)
+
+    # 5. DLPack Protocol (`__dlpack__`)
+    if cpython.PyObject_HasAttrString(py_val._obj_ptr, "__dlpack__") != 0:
+        return _unbox_from_dlpack(py_val, expected_kind)
+
     var iter_ptr = cpython.PyObject_GetIter(py_val._obj_ptr)
     if not iter_ptr:
         cpython.PyErr_Clear()
@@ -1830,8 +2373,8 @@ def _unbox_for_arrow(
                 break
             var item_obj = PythonObject(from_owned=item_ptr)
             if (
-                cpython.PyBool_Check(item_obj._obj_ptr) != 0
-                or cpython.PyLong_Check(item_obj._obj_ptr) == 0
+                _py_bool_check(item_obj._obj_ptr)
+                or not _py_long_check(item_obj._obj_ptr)
             ):
                 return (
                     ArrowBuffer(),
@@ -1857,9 +2400,9 @@ def _unbox_for_arrow(
                     return (ArrowBuffer(), PythonObject(from_owned=exc_ptr))
                 break
             var item_obj = PythonObject(from_owned=item_ptr)
-            if cpython.PyBool_Check(item_obj._obj_ptr) != 0 or (
-                cpython.PyFloat_Check(item_obj._obj_ptr) == 0
-                and cpython.PyLong_Check(item_obj._obj_ptr) == 0
+            if _py_bool_check(item_obj._obj_ptr) or (
+                not _py_float_check(item_obj._obj_ptr)
+                and not _py_long_check(item_obj._obj_ptr)
             ):
                 return (
                     ArrowBuffer(),
@@ -1887,7 +2430,7 @@ def _unbox_for_arrow(
                 return (ArrowBuffer(), PythonObject(from_owned=exc_ptr))
             break
         var item_obj = PythonObject(from_owned=item_ptr)
-        if cpython.PyBool_Check(item_obj._obj_ptr) != 0:
+        if _py_bool_check(item_obj._obj_ptr):
             return (
                 ArrowBuffer(),
                 _make_py_error(
@@ -1895,15 +2438,15 @@ def _unbox_for_arrow(
                     "ArrowArray expected int or float elements, not bool",
                 ),
             )
-        if not seen_float and cpython.PyLong_Check(item_obj._obj_ptr) != 0:
+        if not seen_float and _py_long_check(item_obj._obj_ptr):
             var v = cpython.PyLong_AsSsize_t(item_obj._obj_ptr)
             if v == Py_ssize_t(-1) and cpython.PyErr_Occurred():
                 var exc_ptr = cpython.PyErr_GetRaisedException()
                 return (ArrowBuffer(), PythonObject(from_owned=exc_ptr))
             ints_auto.append(Int64(v))
         elif (
-            cpython.PyFloat_Check(item_obj._obj_ptr) != 0
-            or cpython.PyLong_Check(item_obj._obj_ptr) != 0
+            _py_float_check(item_obj._obj_ptr)
+            or _py_long_check(item_obj._obj_ptr)
         ):
             if not seen_float:
                 seen_float = True
@@ -1933,7 +2476,9 @@ def _unbox_for_arrow(
 def _box_from_arrow(var buf: ArrowBuffer) -> _CallResult:
     """Wrap an `ArrowBuffer` into `mostra.ArrowArray` (or `mojo_mostra.ArrowBuffer`) while holding the GIL."""
     try:
-        var py_buf = PythonObject(alloc=buf^)
+        var py_buf = _dual_alloc_mojo_obj[ArrowBuffer, _TYPE_ID_ARROW_BUFFER](
+            buf^
+        )
         var cache = _CAPI_CACHE.get_or_create_ptr()
         if Bool(cache[].arrow_wrapper_fn):
             var wrapper = PythonObject(from_borrowed=cache[].arrow_wrapper_fn)
@@ -1955,64 +2500,280 @@ def _eval_arrow_ops[
     var valid_status = _validate_native_chain_kinds(ops_base, op_start, op_len)
     if valid_status != 0:
         return _ArrowEvalResult(ArrowBuffer(), valid_status)
+    if op_len <= 0:
+        return _ArrowEvalResult(input.copy(), 0)
 
+    var ops_imm = ops_base.unsafe_origin_cast[ImmUntrackedOrigin]()
     var has_gpu_accel = False
     var gpu_flt_fn: _GpuFloatChainFn = _dummy_gpu_float_chain
     var gpu_int_fn: _GpuIntLinearFn = _dummy_gpu_int_linear
+    var has_gpu_dlpack = False
+    var gpu_dlpack_fn: _GpuDlpackChainFn = _dummy_gpu_dlpack_chain
     try:
         var cache = _CAPI_CACHE.get_or_create_ptr()
         has_gpu_accel = cache[].has_gpu_backend
         gpu_flt_fn = cache[].gpu_float_chain_fn
         gpu_int_fn = cache[].gpu_int_linear_fn
+        has_gpu_dlpack = cache[].has_gpu_dlpack_fn
+        gpu_dlpack_fn = cache[].gpu_dlpack_chain_fn
     except:
         pass
 
-    var cur = input.copy()
+    var use_owned = False
+    var cur_owned = ArrowBuffer()
     var end_idx = op_start + op_len
     var idx = op_start
+
+    # Fast check for pure CPU built-in Arrow chains on host-resident inputs
+    if (
+        not input.is_device
+        and not has_gpu_accel
+        and eval_arrow_ops_simd_supported(ops_imm, op_start, end_idx)
+    ):
+        var op0 = ops_imm[unsafe_offset=op_start]
+        if op0.op_kind == _OP_ARROW_INT_LINEAR:
+            if input.kind != NATIVE_KIND_ARROW_INT64:
+                return _ArrowEvalResult(ArrowBuffer(), -2)
+            var int_end = op_start + 1
+            while (
+                int_end < end_idx
+                and ops_imm[unsafe_offset=int_end].op_kind == _OP_ARROW_INT_LINEAR
+            ):
+                int_end += 1
+            var st: Int32 = 0
+            var out_ints = eval_arrow_int_chain_simd(
+                ops_imm,
+                op_start,
+                int_end,
+                input.int_data.unsafe_ptr()
+                .as_imm()
+                .unsafe_origin_cast[ImmUntrackedOrigin](),
+                len(input.int_data),
+                Pointer(to=st).unsafe_origin_cast[MutUntrackedOrigin](),
+            )
+            if st != 0:
+                return _ArrowEvalResult(ArrowBuffer(), st)
+            if int_end == end_idx:
+                return _ArrowEvalResult(ArrowBuffer(ints=out_ints^), 0)
+            var out_flts = eval_arrow_int_to_float_chain_simd(
+                ops_imm,
+                int_end,
+                end_idx,
+                out_ints.unsafe_ptr()
+                .as_imm()
+                .unsafe_origin_cast[ImmUntrackedOrigin](),
+                len(out_ints),
+            )
+            keep(out_ints)
+            return _ArrowEvalResult(ArrowBuffer(floats=out_flts^), 0)
+        else:
+            if input.kind == NATIVE_KIND_ARROW_INT64:
+                var out_flts = eval_arrow_int_to_float_chain_simd(
+                    ops_imm,
+                    op_start,
+                    end_idx,
+                    input.int_data.unsafe_ptr()
+                    .as_imm()
+                    .unsafe_origin_cast[ImmUntrackedOrigin](),
+                    len(input.int_data),
+                )
+                return _ArrowEvalResult(ArrowBuffer(floats=out_flts^), 0)
+            var out_flts = eval_arrow_float_chain_simd(
+                ops_imm,
+                op_start,
+                end_idx,
+                input.float_data.unsafe_ptr()
+                .as_imm()
+                .unsafe_origin_cast[ImmUntrackedOrigin](),
+                len(input.float_data),
+            )
+            return _ArrowEvalResult(ArrowBuffer(floats=out_flts^), 0)
+
     while idx < end_idx:
-        var op = ops_base[unsafe_offset=idx]
+        var op = ops_imm[unsafe_offset=idx]
         var expected_k = op.input_kind()
         if not _is_arrow_kind(expected_k):
             return _ArrowEvalResult(ArrowBuffer(), -2)
 
-        if cur.kind != expected_k:
+        var cur_kind = cur_owned.kind if use_owned else input.kind
+        var cur_is_dev = cur_owned.is_device if use_owned else input.is_device
+
+        if cur_kind != expected_k:
             if (
-                cur.kind == NATIVE_KIND_ARROW_INT64
+                cur_kind == NATIVE_KIND_ARROW_INT64
                 and expected_k == NATIVE_KIND_ARROW_FLOAT64
             ):
-                cur.widen_to_float64()
+                var can_fuse_widen = (
+                    not cur_is_dev
+                    and (
+                        op.op_kind == _OP_ARROW_FLOAT_LINEAR
+                        or op.op_kind == _OP_ARROW_FLOAT_POLY
+                    )
+                    and not (has_gpu_accel and op.uses_gpu())
+                )
+                if not can_fuse_widen:
+                    if not use_owned:
+                        cur_owned = input.copy()
+                        use_owned = True
+                    cur_owned.widen_to_float64()
+                    cur_kind = cur_owned.kind
+                    cur_is_dev = cur_owned.is_device
             else:
                 return _ArrowEvalResult(ArrowBuffer(), -2)
 
-        # Check for a contiguous run of built-in GPU stages when MAX GPU backend is active
-        if has_gpu_accel:
-            if op.is_builtin_gpu_float() and len(cur.float_data) > 0:
+        # Device-resident DLPack GPU fast-path (zero host staging)
+        if cur_is_dev and has_gpu_accel and has_gpu_dlpack:
+            var dev_ptr_addr = (
+                cur_owned.dev_ptr_addr if use_owned else input.dev_ptr_addr
+            )
+            var dev_len = (
+                cur_owned.dev_length if use_owned else input.dev_length
+            )
+            var dev_type = (
+                cur_owned.dl_device_type if use_owned else input.dl_device_type
+            )
+            var dev_id = (
+                cur_owned.dl_device_id if use_owned else input.dl_device_id
+            )
+            var dev_bits = (
+                cur_owned.dev_dtype_bits if use_owned else input.dev_dtype_bits
+            )
+            if op.is_builtin_gpu_float():
                 var run_end = idx + 1
                 while (
                     run_end < end_idx
-                    and ops_base[unsafe_offset=run_end].is_builtin_gpu_float()
+                    and ops_imm[unsafe_offset=run_end].is_builtin_gpu_float()
                 ):
                     run_end += 1
-                var flt_ptr = Pointer(to=cur.float_data).unsafe_origin_cast[
-                    MutUntrackedOrigin
-                ]()
-                var gpu_st = gpu_flt_fn(
-                    ops_base.unsafe_origin_cast[ImmUntrackedOrigin](),
-                    idx,
-                    run_end,
-                    flt_ptr,
-                )
-                if gpu_st == 0:
+                if dev_len == 0:
+                    if not use_owned:
+                        cur_owned = input.copy()
+                        use_owned = True
                     idx = run_end
                     continue
-                elif gpu_st != -1:
-                    return _ArrowEvalResult(ArrowBuffer(), gpu_st)
+                var out_desc = _GpuDeviceBufferDesc()
+                var dlp_st = gpu_dlpack_fn(
+                    ops_imm,
+                    idx,
+                    run_end,
+                    dev_ptr_addr,
+                    dev_len,
+                    dev_type,
+                    dev_id,
+                    dev_bits,
+                    False,
+                    Pointer(to=out_desc).unsafe_origin_cast[
+                        MutUntrackedOrigin
+                    ](),
+                )
+                if dlp_st == 0:
+                    cur_owned = ArrowBuffer(
+                        kind=NATIVE_KIND_ARROW_FLOAT64,
+                        device_type=out_desc.device_type,
+                        device_id=out_desc.device_id,
+                        dev_ptr_addr=out_desc.dev_ptr_addr,
+                        dev_length=out_desc.length,
+                        dev_dtype_bits=out_desc.dtype_bits,
+                        dev_owner_ctx=out_desc.owner_ctx,
+                        dev_retain_fn=out_desc.retain_fn,
+                        dev_release_fn=out_desc.release_fn,
+                        dev_copy_to_host_fn=out_desc.copy_to_host_fn,
+                    )
+                    use_owned = True
+                    idx = run_end
+                    continue
+                elif dlp_st != -1:
+                    return _ArrowEvalResult(ArrowBuffer(), dlp_st)
 
             if op.op_kind == _OP_ARROW_INT_LINEAR and op.uses_gpu():
-                var int_ptr = Pointer(to=cur.int_data).unsafe_origin_cast[
-                    MutUntrackedOrigin
-                ]()
+                if dev_len == 0:
+                    if not use_owned:
+                        cur_owned = input.copy()
+                        use_owned = True
+                    idx += 1
+                    continue
+                var out_desc = _GpuDeviceBufferDesc()
+                var dlp_i_st = gpu_dlpack_fn(
+                    ops_imm,
+                    idx,
+                    idx + 1,
+                    dev_ptr_addr,
+                    dev_len,
+                    dev_type,
+                    dev_id,
+                    dev_bits,
+                    True,
+                    Pointer(to=out_desc).unsafe_origin_cast[
+                        MutUntrackedOrigin
+                    ](),
+                )
+                if dlp_i_st == 0:
+                    cur_owned = ArrowBuffer(
+                        kind=NATIVE_KIND_ARROW_INT64,
+                        device_type=out_desc.device_type,
+                        device_id=out_desc.device_id,
+                        dev_ptr_addr=out_desc.dev_ptr_addr,
+                        dev_length=out_desc.length,
+                        dev_dtype_bits=out_desc.dtype_bits,
+                        dev_owner_ctx=out_desc.owner_ctx,
+                        dev_retain_fn=out_desc.retain_fn,
+                        dev_release_fn=out_desc.release_fn,
+                        dev_copy_to_host_fn=out_desc.copy_to_host_fn,
+                    )
+                    use_owned = True
+                    idx += 1
+                    continue
+                elif dlp_i_st != -1:
+                    return _ArrowEvalResult(ArrowBuffer(), dlp_i_st)
+
+        # Ensure host residency before host GPU staging or CPU execution
+        if cur_is_dev:
+            if not use_owned:
+                cur_owned = input.copy()
+                use_owned = True
+            if cur_owned.ensure_host() != 0:
+                return _ArrowEvalResult(ArrowBuffer(), -1)
+
+        # Check for a contiguous run of built-in GPU stages when MAX GPU backend is active
+        if has_gpu_accel:
+            if op.is_builtin_gpu_float():
+                var run_end = idx + 1
+                while (
+                    run_end < end_idx
+                    and ops_imm[unsafe_offset=run_end].is_builtin_gpu_float()
+                ):
+                    run_end += 1
+                var n_flt = (
+                    len(cur_owned.float_data) if use_owned else len(
+                        input.float_data
+                    )
+                )
+                if n_flt > 0:
+                    if not use_owned:
+                        cur_owned = input.copy()
+                        use_owned = True
+                    var flt_ptr = Pointer(
+                        to=cur_owned.float_data
+                    ).unsafe_origin_cast[MutUntrackedOrigin]()
+                    var gpu_st = gpu_flt_fn(
+                        ops_imm,
+                        idx,
+                        run_end,
+                        flt_ptr,
+                    )
+                    if gpu_st == 0:
+                        idx = run_end
+                        continue
+                    elif gpu_st != -1:
+                        return _ArrowEvalResult(ArrowBuffer(), gpu_st)
+
+            if op.op_kind == _OP_ARROW_INT_LINEAR and op.uses_gpu():
+                if not use_owned:
+                    cur_owned = input.copy()
+                    use_owned = True
+                var int_ptr = Pointer(
+                    to=cur_owned.int_data
+                ).unsafe_origin_cast[MutUntrackedOrigin]()
                 var gpu_i_st = gpu_int_fn(op.i_p0, op.i_p1, int_ptr)
                 if gpu_i_st == 0:
                     idx += 1
@@ -2020,38 +2781,81 @@ def _eval_arrow_ops[
                 elif gpu_i_st != -1:
                     return _ArrowEvalResult(ArrowBuffer(), gpu_i_st)
 
+        # Single-pass tile-fused SIMD CPU built-in Arrow chains (zero upfront copy)
         if op.op_kind == _OP_ARROW_INT_LINEAR:
-            var n = len(cur.int_data)
-            var s = op.i_p0
-            var b = op.i_p1
-            for i in range(n):
-                var acc = Int128(s) * Int128(cur.int_data[i]) + Int128(b)
-                if acc < Int128(Int64.min) or acc > Int128(Int64.max):
-                    return _ArrowEvalResult(
-                        ArrowBuffer(), _NATIVE_STATUS_OVERFLOW
+            var run_end = idx + 1
+            while run_end < end_idx:
+                var nxt = ops_imm[unsafe_offset=run_end]
+                if nxt.op_kind != _OP_ARROW_INT_LINEAR or (
+                    has_gpu_accel and nxt.uses_gpu()
+                ):
+                    break
+                run_end += 1
+            var n = (
+                len(cur_owned.int_data) if use_owned else len(input.int_data)
+            )
+            var in_p = (
+                cur_owned.int_data.unsafe_ptr() if use_owned else input.int_data.unsafe_ptr()
+            ).as_imm().unsafe_origin_cast[ImmUntrackedOrigin]()
+            var st: Int32 = 0
+            var out_ints = eval_arrow_int_chain_simd(
+                ops_imm,
+                idx,
+                run_end,
+                in_p,
+                n,
+                Pointer(to=st).unsafe_origin_cast[MutUntrackedOrigin](),
+            )
+            keep(cur_owned)
+            if st != 0:
+                return _ArrowEvalResult(ArrowBuffer(), st)
+            cur_owned = ArrowBuffer(ints=out_ints^)
+            use_owned = True
+            idx = run_end
+            continue
+
+        if (
+            op.op_kind == _OP_ARROW_FLOAT_LINEAR
+            or op.op_kind == _OP_ARROW_FLOAT_POLY
+        ):
+            var run_end = idx + 1
+            while run_end < end_idx:
+                var nxt = ops_imm[unsafe_offset=run_end]
+                if (
+                    nxt.op_kind != _OP_ARROW_FLOAT_LINEAR
+                    and nxt.op_kind != _OP_ARROW_FLOAT_POLY
+                ) or (has_gpu_accel and nxt.uses_gpu()):
+                    break
+                run_end += 1
+            var out_flts: List[Float64]
+            if cur_kind == NATIVE_KIND_ARROW_INT64:
+                var n = (
+                    len(cur_owned.int_data) if use_owned else len(
+                        input.int_data
                     )
-                cur.int_data[i] = Int64(acc)
-            idx += 1
-            continue
-
-        if op.op_kind == _OP_ARROW_FLOAT_LINEAR:
-            var n = len(cur.float_data)
-            var s = op.f_p0
-            var b = op.f_p1
-            for i in range(n):
-                cur.float_data[i] = s * cur.float_data[i] + b
-            idx += 1
-            continue
-
-        if op.op_kind == _OP_ARROW_FLOAT_POLY:
-            var n = len(cur.float_data)
-            var c0 = op.f_p0
-            var c1 = op.f_p1
-            var c2 = op.f_p2
-            for i in range(n):
-                var x = cur.float_data[i]
-                cur.float_data[i] = (c2 * x + c1) * x + c0
-            idx += 1
+                )
+                var in_p = (
+                    cur_owned.int_data.unsafe_ptr() if use_owned else input.int_data.unsafe_ptr()
+                ).as_imm().unsafe_origin_cast[ImmUntrackedOrigin]()
+                out_flts = eval_arrow_int_to_float_chain_simd(
+                    ops_imm, idx, run_end, in_p, n
+                )
+            else:
+                var n = (
+                    len(cur_owned.float_data) if use_owned else len(
+                        input.float_data
+                    )
+                )
+                var in_p = (
+                    cur_owned.float_data.unsafe_ptr() if use_owned else input.float_data.unsafe_ptr()
+                ).as_imm().unsafe_origin_cast[ImmUntrackedOrigin]()
+                out_flts = eval_arrow_float_chain_simd(
+                    ops_imm, idx, run_end, in_p, n
+                )
+            keep(cur_owned)
+            cur_owned = ArrowBuffer(floats=out_flts^)
+            use_owned = True
+            idx = run_end
             continue
 
         # External C-ABI PyCapsule Arrow stage
@@ -2067,11 +2871,15 @@ def _eval_arrow_ops[
             )
 
         if op.desc_kind == NATIVE_KIND_ARROW_FLOAT64:
-            var n = len(cur.float_data)
-            var out_flts = List[Float64](length=n, fill=0.0)
-            var in_p = cur.float_data.unsafe_ptr().as_imm().unsafe_origin_cast[
-                ImmUntrackedOrigin
-            ]()
+            var n = (
+                len(cur_owned.float_data) if use_owned else len(
+                    input.float_data
+                )
+            )
+            var out_flts = List[Float64](unsafe_uninit_length=n)
+            var in_p = (
+                cur_owned.float_data.unsafe_ptr() if use_owned else input.float_data.unsafe_ptr()
+            ).as_imm().unsafe_origin_cast[ImmUntrackedOrigin]()
             var out_p = out_flts.unsafe_ptr().unsafe_origin_cast[
                 MutUntrackedOrigin
             ]()
@@ -2079,19 +2887,22 @@ def _eval_arrow_ops[
                 NativeArrowFloatFn
             ]()[]
             var st = arrow_flt_fn(in_p, out_p, Int64(n), ctx_opt)
-            keep(cur)
+            keep(cur_owned)
             if st != 0:
                 return _ArrowEvalResult(ArrowBuffer(), st)
-            cur = ArrowBuffer(floats=out_flts^)
+            cur_owned = ArrowBuffer(floats=out_flts^)
+            use_owned = True
             idx += 1
             continue
 
         if op.desc_kind == NATIVE_KIND_ARROW_INT64:
-            var n = len(cur.int_data)
-            var out_ints = List[Int64](length=n, fill=0)
-            var in_p = cur.int_data.unsafe_ptr().as_imm().unsafe_origin_cast[
-                ImmUntrackedOrigin
-            ]()
+            var n = (
+                len(cur_owned.int_data) if use_owned else len(input.int_data)
+            )
+            var out_ints = List[Int64](unsafe_uninit_length=n)
+            var in_p = (
+                cur_owned.int_data.unsafe_ptr() if use_owned else input.int_data.unsafe_ptr()
+            ).as_imm().unsafe_origin_cast[ImmUntrackedOrigin]()
             var out_p = out_ints.unsafe_ptr().unsafe_origin_cast[
                 MutUntrackedOrigin
             ]()
@@ -2099,35 +2910,541 @@ def _eval_arrow_ops[
                 NativeArrowIntFn
             ]()[]
             var st = arrow_int_fn(in_p, out_p, Int64(n), ctx_opt)
-            keep(cur)
+            keep(cur_owned)
             if st != 0:
                 return _ArrowEvalResult(ArrowBuffer(), st)
-            cur = ArrowBuffer(ints=out_ints^)
+            cur_owned = ArrowBuffer(ints=out_ints^)
+            use_owned = True
             idx += 1
             continue
 
         return _ArrowEvalResult(ArrowBuffer(), -2)
 
-    return _ArrowEvalResult(cur^, 0)
+    if use_owned:
+        return _ArrowEvalResult(cur_owned^, 0)
+    return _ArrowEvalResult(input.copy(), 0)
 
 
-def _coerce_native_value(
-    val: NativeValue, expected_kind: Int32
-) -> Tuple[NativeValue, Int32]:
-    """Coerce a `NativeValue` between consecutive fused native stages without GIL."""
-    if expected_kind == NATIVE_KIND_VALUE:
-        return (val.copy(), 0)
-    if expected_kind == NATIVE_KIND_INT64:
-        if val.kind == NATIVE_VAL_INT64:
-            return (NativeValue.from_int(val.int_val), 0)
-        return (NativeValue(), -2)
-    if expected_kind == NATIVE_KIND_FLOAT64:
-        if val.kind == NATIVE_VAL_FLOAT64:
-            return (val.copy(), 0)
-        if val.kind == NATIVE_VAL_INT64:
-            return (NativeValue.from_float(Float64(val.int_val)), 0)
-        return (NativeValue(), -2)
-    return (NativeValue(), -3)
+def _materialize_borrowed_arrow_buffer(
+    ops_imm: Pointer[_NativeOp, ImmUntrackedOrigin],
+    raw_addr: Int,
+    n: Int,
+    dk: Int32,
+) -> ArrowBuffer:
+    if n <= 0:
+        if dk == BUF_DTYPE_INT64:
+            return ArrowBuffer(ints=List[Int64]())
+        return ArrowBuffer(floats=List[Float64]())
+    var raw = OpaquePointer[ImmUntrackedOrigin](unsafe_from_address=raw_addr)
+    if dk == BUF_DTYPE_INT64:
+        return ArrowBuffer(ints=copy_i64_from_ptr(raw.unsafe_bitcast[Int64](), n))
+    if dk == BUF_DTYPE_FLOAT32:
+        return ArrowBuffer(
+            floats=eval_arrow_f32_to_float_chain_simd(
+                ops_imm, 0, 0, raw.unsafe_bitcast[Float32](), n
+            )
+        )
+    return ArrowBuffer(floats=copy_f64_from_ptr(raw.unsafe_bitcast[Float64](), n))
+
+
+def _eval_arrow_ops_borrowed_raw[
+    ops_orig: ImmOrigin
+](
+    ops_base: Pointer[_NativeOp, ops_orig],
+    op_start: Int,
+    op_len: Int,
+    raw_addr: Int,
+    n: Int,
+    dk: Int32,
+) -> _ArrowEvalResult:
+    """Evaluate an Arrow op chain directly on a borrowed contiguous buffer pointer."""
+    var valid_status = _validate_native_chain_kinds(ops_base, op_start, op_len)
+    if valid_status != 0:
+        return _ArrowEvalResult(ArrowBuffer(), valid_status)
+    var ops_imm = ops_base.unsafe_origin_cast[ImmUntrackedOrigin]()
+    if op_len <= 0:
+        return _ArrowEvalResult(
+            _materialize_borrowed_arrow_buffer(ops_imm, raw_addr, n, dk), 0
+        )
+
+    var end_idx = op_start + op_len
+    var op0 = ops_imm[unsafe_offset=op_start]
+    var expected_k = op0.input_kind()
+    if not _is_arrow_kind(expected_k):
+        return _ArrowEvalResult(ArrowBuffer(), -2)
+    if (
+        dk == BUF_DTYPE_FLOAT64 or dk == BUF_DTYPE_FLOAT32
+    ) and expected_k != NATIVE_KIND_ARROW_FLOAT64:
+        return _ArrowEvalResult(ArrowBuffer(), -2)
+
+    if n <= 0:
+        var last_k = ops_imm[unsafe_offset=end_idx - 1].input_kind()
+        if dk == BUF_DTYPE_INT64 and last_k == NATIVE_KIND_ARROW_INT64:
+            return _ArrowEvalResult(ArrowBuffer(ints=List[Int64]()), 0)
+        return _ArrowEvalResult(ArrowBuffer(floats=List[Float64]()), 0)
+
+    var has_gpu_accel = False
+    try:
+        has_gpu_accel = _CAPI_CACHE.get_or_create_ptr()[].has_gpu_backend
+    except:
+        pass
+
+    var raw = OpaquePointer[ImmUntrackedOrigin](unsafe_from_address=raw_addr)
+
+    if not (has_gpu_accel and op0.uses_gpu()):
+        if op0.op_kind == _OP_ARROW_INT_LINEAR:
+            var run_end = op_start + 1
+            while run_end < end_idx:
+                var nxt = ops_imm[unsafe_offset=run_end]
+                if nxt.op_kind != _OP_ARROW_INT_LINEAR or (
+                    has_gpu_accel and nxt.uses_gpu()
+                ):
+                    break
+                run_end += 1
+            var st: Int32 = 0
+            var out_ints = eval_arrow_int_chain_simd(
+                ops_imm,
+                op_start,
+                run_end,
+                raw.unsafe_bitcast[Int64](),
+                n,
+                Pointer(to=st).unsafe_origin_cast[MutUntrackedOrigin](),
+            )
+            if st != 0:
+                return _ArrowEvalResult(ArrowBuffer(), st)
+            var out_buf = ArrowBuffer(ints=out_ints^)
+            if run_end == end_idx:
+                return _ArrowEvalResult(out_buf^, 0)
+            return _eval_arrow_ops(
+                ops_imm, run_end, end_idx - run_end, out_buf
+            )
+
+        if (
+            op0.op_kind == _OP_ARROW_FLOAT_LINEAR
+            or op0.op_kind == _OP_ARROW_FLOAT_POLY
+        ):
+            var run_end = op_start + 1
+            while run_end < end_idx:
+                var nxt = ops_imm[unsafe_offset=run_end]
+                if (
+                    nxt.op_kind != _OP_ARROW_FLOAT_LINEAR
+                    and nxt.op_kind != _OP_ARROW_FLOAT_POLY
+                ) or (has_gpu_accel and nxt.uses_gpu()):
+                    break
+                run_end += 1
+            var out_flts: List[Float64]
+            if dk == BUF_DTYPE_FLOAT64:
+                out_flts = eval_arrow_float_chain_simd(
+                    ops_imm,
+                    op_start,
+                    run_end,
+                    raw.unsafe_bitcast[Float64](),
+                    n,
+                )
+            elif dk == BUF_DTYPE_FLOAT32:
+                out_flts = eval_arrow_f32_to_float_chain_simd(
+                    ops_imm,
+                    op_start,
+                    run_end,
+                    raw.unsafe_bitcast[Float32](),
+                    n,
+                )
+            else:
+                out_flts = eval_arrow_int_to_float_chain_simd(
+                    ops_imm,
+                    op_start,
+                    run_end,
+                    raw.unsafe_bitcast[Int64](),
+                    n,
+                )
+            var out_buf = ArrowBuffer(floats=out_flts^)
+            if run_end == end_idx:
+                return _ArrowEvalResult(out_buf^, 0)
+            return _eval_arrow_ops(
+                ops_imm, run_end, end_idx - run_end, out_buf
+            )
+
+        if op0.op_kind == _OP_CAPSULE:
+            if op0.fn_addr == 0:
+                return _ArrowEvalResult(ArrowBuffer(), -1)
+            var raw_fn = OpaquePointer[MutUntrackedOrigin](
+                unsafe_from_address=op0.fn_addr
+            )
+            var ctx_opt: Optional[OpaquePointer[MutUntrackedOrigin]] = None
+            if op0.ctx_addr != 0:
+                ctx_opt = OpaquePointer[MutUntrackedOrigin](
+                    unsafe_from_address=op0.ctx_addr
+                )
+            if (
+                dk == BUF_DTYPE_FLOAT64
+                and op0.desc_kind == NATIVE_KIND_ARROW_FLOAT64
+            ):
+                var out_flts = List[Float64](unsafe_uninit_length=n)
+                var out_p = out_flts.unsafe_ptr().unsafe_origin_cast[
+                    MutUntrackedOrigin
+                ]()
+                var arrow_flt_fn = Pointer(to=raw_fn).unsafe_bitcast[
+                    NativeArrowFloatFn
+                ]()[]
+                var st = arrow_flt_fn(
+                    raw.unsafe_bitcast[Float64](), out_p, Int64(n), ctx_opt
+                )
+                if st != 0:
+                    return _ArrowEvalResult(ArrowBuffer(), st)
+                var out_buf = ArrowBuffer(floats=out_flts^)
+                if op_len == 1:
+                    return _ArrowEvalResult(out_buf^, 0)
+                return _eval_arrow_ops(
+                    ops_imm, op_start + 1, op_len - 1, out_buf
+                )
+            if (
+                dk == BUF_DTYPE_INT64
+                and op0.desc_kind == NATIVE_KIND_ARROW_INT64
+            ):
+                var out_ints = List[Int64](unsafe_uninit_length=n)
+                var out_p = out_ints.unsafe_ptr().unsafe_origin_cast[
+                    MutUntrackedOrigin
+                ]()
+                var arrow_int_fn = Pointer(to=raw_fn).unsafe_bitcast[
+                    NativeArrowIntFn
+                ]()[]
+                var st = arrow_int_fn(
+                    raw.unsafe_bitcast[Int64](), out_p, Int64(n), ctx_opt
+                )
+                if st != 0:
+                    return _ArrowEvalResult(ArrowBuffer(), st)
+                var out_buf = ArrowBuffer(ints=out_ints^)
+                if op_len == 1:
+                    return _ArrowEvalResult(out_buf^, 0)
+                return _eval_arrow_ops(
+                    ops_imm, op_start + 1, op_len - 1, out_buf
+                )
+
+    var mat_buf = _materialize_borrowed_arrow_buffer(ops_imm, raw_addr, n, dk)
+    return _eval_arrow_ops(ops_imm, op_start, op_len, mat_buf)
+
+
+def _eval_arrow_py_input[
+    ops_orig: ImmOrigin
+](
+    ops_base: Pointer[_NativeOp, ops_orig],
+    op_start: Int,
+    op_len: Int,
+    msg: PythonObject,
+) -> _CallResult:
+    """Evaluate an Arrow op chain on a Python input with zero-copy borrowing when possible."""
+    var valid_st = _validate_native_chain_kinds(ops_base, op_start, op_len)
+    if valid_st != 0:
+        return _CallResult(error=_native_status_to_error(valid_st))
+    if op_len <= 0:
+        return _CallResult(msg)
+
+    var expected_k = ops_base[unsafe_offset=op_start].input_kind()
+
+    # 1. Direct ArrowBuffer or ArrowArray._buffer (zero copy)
+    if case .some(ab_ptr) = _dual_try_downcast[
+        ArrowBuffer, _TYPE_ID_ARROW_BUFFER
+    ](msg):
+        if (
+            expected_k == NATIVE_KIND_ARROW_INT64
+            and ab_ptr[].kind != NATIVE_KIND_ARROW_INT64
+        ):
+            return _CallResult(
+                error=_make_py_error(
+                    "TypeError",
+                    "NativeStage (arrow_int64) expected an integer Arrow array or sequence",
+                )
+            )
+        var arr_res: _ArrowEvalResult
+        with _ConditionalGILReleased(Python()):
+            arr_res = _eval_arrow_ops(ops_base, op_start, op_len, ab_ptr[])
+        keep(msg)
+        if arr_res.status != 0:
+            return _CallResult(
+                error=_native_status_to_error(arr_res.status)
+            )
+        return _box_from_arrow(arr_res^.take_buffer())
+
+    ref cpython = Python().cpython()
+    if cpython.PyObject_HasAttrString(msg._obj_ptr, "_buffer") != 0:
+        try:
+            var inner_obj = msg._buffer
+            if case .some(ab_ptr) = _dual_try_downcast[
+                ArrowBuffer, _TYPE_ID_ARROW_BUFFER
+            ](inner_obj):
+                if (
+                    expected_k == NATIVE_KIND_ARROW_INT64
+                    and ab_ptr[].kind != NATIVE_KIND_ARROW_INT64
+                ):
+                    return _CallResult(
+                        error=_make_py_error(
+                            "TypeError",
+                            "NativeStage (arrow_int64) expected an integer Arrow array or sequence",
+                        )
+                    )
+                var arr_res: _ArrowEvalResult
+                with _ConditionalGILReleased(Python()):
+                    arr_res = _eval_arrow_ops(
+                        ops_base, op_start, op_len, ab_ptr[]
+                    )
+                keep(inner_obj)
+                keep(msg)
+                if arr_res.status != 0:
+                    return _CallResult(
+                        error=_native_status_to_error(arr_res.status)
+                    )
+                return _box_from_arrow(arr_res^.take_buffer())
+        except:
+            cpython.PyErr_Clear()
+
+    # 2. Apache Arrow PyCapsule Interface (`__arrow_c_array__`)
+    if cpython.PyObject_HasAttrString(msg._obj_ptr, "__arrow_c_array__") != 0:
+        var unboxed_arrow = _unbox_for_arrow(msg, expected_k)
+        if case .some(exc) = unboxed_arrow[1]:
+            return _CallResult(error=exc)
+        var arr_res: _ArrowEvalResult
+        with _ConditionalGILReleased(Python()):
+            arr_res = _eval_arrow_ops(
+                ops_base, op_start, op_len, unboxed_arrow[0]
+            )
+        keep(unboxed_arrow)
+        if arr_res.status != 0:
+            return _CallResult(error=_native_status_to_error(arr_res.status))
+        return _box_from_arrow(arr_res^.take_buffer())
+
+    # 3. Reject str/bytes/dict before buffer protocol check
+    if (
+        cpython.PyObject_HasAttrString(msg._obj_ptr, "encode") != 0
+        or cpython.PyObject_HasAttrString(msg._obj_ptr, "decode") != 0
+        or cpython.PyObject_HasAttrString(msg._obj_ptr, "keys") != 0
+    ):
+        return _CallResult(
+            error=_make_py_error(
+                "TypeError",
+                "Expected an ArrowArray, __arrow_c_array__ provider, or 1D numeric sequence",
+            )
+        )
+
+    # 4. PEP 3118 / PEP 688 Buffer Protocol (borrowed zero-copy across GILReleased)
+    if has_buffer_protocol(msg):
+        var view = _PyBufferView()
+        var acq_res = view.acquire(msg)
+        if case .some(exc) = acq_res[1]:
+            view.release()
+            return _CallResult(error=exc)
+        if acq_res[0]:
+            var dk = view.dtype_kind()
+            if expected_k == NATIVE_KIND_ARROW_INT64 and dk != BUF_DTYPE_INT64:
+                view.release()
+                return _CallResult(
+                    error=_make_py_error(
+                        "TypeError",
+                        "NativeStage (arrow_int64) expected an int64 buffer or sequence",
+                    )
+                )
+            var n = view.length()
+            var raw_addr = 0
+            if n > 0:
+                if dk == BUF_DTYPE_FLOAT64:
+                    raw_addr = Int(view.as_float64_ptr().value())
+                elif dk == BUF_DTYPE_FLOAT32:
+                    raw_addr = Int(view.as_float32_ptr().value())
+                else:
+                    raw_addr = Int(view.as_int64_ptr().value())
+            var arr_res: _ArrowEvalResult
+            with _ConditionalGILReleased(Python()):
+                arr_res = _eval_arrow_ops_borrowed_raw(
+                    ops_base, op_start, op_len, raw_addr, n, dk
+                )
+            view.release()
+            keep(msg)
+            if arr_res.status != 0:
+                return _CallResult(
+                    error=_native_status_to_error(arr_res.status)
+                )
+            return _box_from_arrow(arr_res^.take_buffer())
+
+    # 5. DLPack Protocol (`__dlpack__`, borrowed zero-copy for CPU or device-resident GPU)
+    if cpython.PyObject_HasAttrString(msg._obj_ptr, "__dlpack__") != 0:
+        var cap: PythonObject
+        try:
+            cap = msg.__dlpack__()
+        except:
+            if cpython.PyErr_Occurred():
+                var exc_ptr = cpython.PyErr_GetRaisedException()
+                return _CallResult(error=PythonObject(from_owned=exc_ptr))
+            return _CallResult(
+                error=_make_py_error("TypeError", "Failed to call __dlpack__()")
+            )
+        var dl = _DLPackConsumer()
+        if case .some(exc) = dl.consume_capsule(cap):
+            return _CallResult(error=exc)
+        var dk = dl.dtype_kind()
+        var is_src_int = dk == BUF_DTYPE_INT64 or dk == BUF_DTYPE_INT32
+        if expected_k == NATIVE_KIND_ARROW_INT64 and not is_src_int:
+            dl.release()
+            return _CallResult(
+                error=_make_py_error(
+                    "TypeError",
+                    "NativeStage (arrow_int64) expected an integer DLPack tensor",
+                )
+            )
+        if dl.is_cpu_accessible() and dk != BUF_DTYPE_INT32:
+            var n = dl.length()
+            var raw_addr = dl.data_addr()
+            var arr_res: _ArrowEvalResult
+            with _ConditionalGILReleased(Python()):
+                arr_res = _eval_arrow_ops_borrowed_raw(
+                    ops_base, op_start, op_len, raw_addr, n, dk
+                )
+            dl.release()
+            if arr_res.status != 0:
+                return _CallResult(
+                    error=_native_status_to_error(arr_res.status)
+                )
+            return _box_from_arrow(arr_res^.take_buffer())
+
+        # Non-CPU device tensor (zero-copy device residency) or CPU int32 widening
+        if not dl.is_cpu_accessible():
+            var dev_t = dl.device_type()
+            var dev_id = dl.device_id()
+            var has_gpu_accel = False
+            var copy_to_host_fn: Optional[_DevCopyToHostFn] = None
+            try:
+                var cache = _CAPI_CACHE.get_or_create_ptr()
+                has_gpu_accel = cache[].has_gpu_backend
+                copy_to_host_fn = cache[].gpu_copy_to_host_fn
+            except:
+                pass
+            var supported_dev = (
+                dev_t == kDLCUDA or dev_t == kDLMetal or dev_t == kDLROCM
+            )
+            if not has_gpu_accel or not supported_dev:
+                dl.release()
+                return _CallResult(
+                    error=_make_py_error(
+                        "ValueError",
+                        String(
+                            "Unsupported non-CPU DLPack device_type=",
+                            Int(dev_t),
+                            " (CPU devices 1, 3, 13 supported)",
+                        ),
+                    )
+                )
+            var out_is_int = expected_k == NATIVE_KIND_ARROW_INT64
+            var bits: UInt8 = 64
+            if out_is_int:
+                if dk != BUF_DTYPE_INT64:
+                    dl.release()
+                    return _CallResult(
+                        error=_make_py_error(
+                            "TypeError",
+                            "Device-resident DLPack arrow_int64 requires int64 tensor",
+                        )
+                    )
+            else:
+                if dk == BUF_DTYPE_FLOAT32:
+                    bits = 32
+                elif dk == BUF_DTYPE_FLOAT64:
+                    bits = 64
+                else:
+                    dl.release()
+                    return _CallResult(
+                        error=_make_py_error(
+                            "TypeError",
+                            "Device-resident DLPack float tensor must be float32 or float64",
+                        )
+                    )
+            var n = dl.length()
+            var dev_buf: ArrowBuffer
+            if n == 0:
+                dl.release()
+                dev_buf = ArrowBuffer(
+                    kind=expected_k,
+                    device_type=dev_t,
+                    device_id=dev_id,
+                    dev_ptr_addr=0,
+                    dev_length=0,
+                    dev_dtype_bits=bits,
+                    dev_owner_ctx=None,
+                    dev_retain_fn=None,
+                    dev_release_fn=None,
+                    dev_copy_to_host_fn=copy_to_host_fn,
+                )
+            else:
+                var mp = dl._managed_ptr.value()
+                dl._managed_ptr = None
+                var owner_alloc = alloc(Layout[_DlpackDeviceOwner].single())
+                var owner_ptr = owner_alloc^.unsafe_leak()
+                owner_ptr.write(_DlpackDeviceOwner(mp))
+                var owner_opaque = (
+                    owner_ptr.unsafe_bitcast[NoneType]()
+                    .unsafe_origin_cast[MutUntrackedOrigin]()
+                )
+                dev_buf = ArrowBuffer(
+                    kind=expected_k,
+                    device_type=dev_t,
+                    device_id=dev_id,
+                    dev_ptr_addr=dl.data_addr(),
+                    dev_length=n,
+                    dev_dtype_bits=bits,
+                    dev_owner_ctx=Optional[OpaquePointer[MutUntrackedOrigin]](
+                        owner_opaque
+                    ),
+                    dev_retain_fn=Optional[_DevRetainFn](_dlpack_dev_retain),
+                    dev_release_fn=Optional[_DevReleaseFn](_dlpack_dev_release),
+                    dev_copy_to_host_fn=copy_to_host_fn,
+                )
+            var arr_res: _ArrowEvalResult
+            with _ConditionalGILReleased(Python()):
+                arr_res = _eval_arrow_ops(ops_base, op_start, op_len, dev_buf)
+            keep(dev_buf)
+            if arr_res.status != 0:
+                return _CallResult(
+                    error=_native_status_to_error(arr_res.status)
+                )
+            return _box_from_arrow(arr_res^.take_buffer())
+
+        # CPU int32 DLPack widening
+        var n_i32 = dl.length()
+        var out_is_int32 = expected_k == NATIVE_KIND_ARROW_INT64
+        var raw_i32 = OpaquePointer[ImmUntrackedOrigin](
+            unsafe_from_address=dl.data_addr()
+        )
+        var src_i32 = raw_i32.unsafe_bitcast[Int32]()
+        var widened_buf: ArrowBuffer
+        if out_is_int32:
+            var ints = List[Int64](unsafe_uninit_length=n_i32)
+            for i in range(n_i32):
+                ints[i] = Int64(src_i32[unsafe_offset=i])
+            widened_buf = ArrowBuffer(ints=ints^)
+        else:
+            var flts = List[Float64](unsafe_uninit_length=n_i32)
+            for i in range(n_i32):
+                flts[i] = Float64(src_i32[unsafe_offset=i])
+            widened_buf = ArrowBuffer(floats=flts^)
+        dl.release()
+        var arr_res: _ArrowEvalResult
+        with _ConditionalGILReleased(Python()):
+            arr_res = _eval_arrow_ops(ops_base, op_start, op_len, widened_buf)
+        keep(widened_buf)
+        if arr_res.status != 0:
+            return _CallResult(error=_native_status_to_error(arr_res.status))
+        return _box_from_arrow(arr_res^.take_buffer())
+
+    # 6. Python iterable fallback
+    var unboxed_arr = _unbox_for_arrow(msg, expected_k)
+    if case .some(exc) = unboxed_arr[1]:
+        return _CallResult(error=exc)
+    var arr_res: _ArrowEvalResult
+    with _ConditionalGILReleased(Python()):
+        arr_res = _eval_arrow_ops(
+            ops_base, op_start, op_len, unboxed_arr[0]
+        )
+    keep(unboxed_arr)
+    if arr_res.status != 0:
+        return _CallResult(error=_native_status_to_error(arr_res.status))
+    return _box_from_arrow(arr_res^.take_buffer())
 
 
 def _native_status_to_error(status: Int32) -> PythonObject:
@@ -2256,25 +3573,16 @@ struct NativeStage(Copyable, Movable, Writable):
         Returns:
             `_NativeEvalResult` containing output value and status code (`0` = ok).
         """
-        return _NativeOp.from_stage(self).eval_native(input)
+        return _native_op_from_stage(self).eval_native(input)
 
     def _call_result(self, msg: PythonObject) -> _CallResult:
-        var op = _NativeOp.from_stage(self)
+        var op = _native_op_from_stage(self)
         var in_k = op.input_kind()
         if _is_arrow_kind(in_k):
-            var unboxed_arr = _unbox_for_arrow(msg, in_k)
-            if case .some(exc) = unboxed_arr[1]:
-                return _CallResult(error=exc)
-            var in_buf = unboxed_arr[0].copy()
             var op_ptr = Pointer(to=op).as_imm()
-            var arr_res: _ArrowEvalResult
-            with GILReleased(Python()):
-                arr_res = _eval_arrow_ops(op_ptr, 0, 1, in_buf)
-            if arr_res.status != 0:
-                return _CallResult(
-                    error=_native_status_to_error(arr_res.status)
-                )
-            return _box_from_arrow(arr_res.buffer.copy())
+            var res = _eval_arrow_py_input(op_ptr, 0, 1, msg)
+            keep(op)
+            return res^
 
         var unboxed = _unbox_for_native(msg, in_k)
         if case .some(exc) = unboxed[1]:
@@ -2284,7 +3592,7 @@ struct NativeStage(Copyable, Movable, Writable):
         if op.is_short_pure_arith():
             eval_res = op.eval_native(in_val)
         else:
-            with GILReleased(Python()):
+            with _ConditionalGILReleased(Python()):
                 eval_res = op.eval_native(in_val)
         if eval_res.status != 0:
             return _CallResult(error=_native_status_to_error(eval_res.status))
@@ -2429,7 +3737,7 @@ struct NativeStage(Copyable, Movable, Writable):
         Raises:
             Error if `max_concurrency` is invalid or input unboxing / evaluation fails.
         """
-        var op = _NativeOp.from_stage(self_ptr[])
+        var op = _native_op_from_stage(self_ptr[])
         var ops = List[_NativeOp](capacity=1)
         ops.append(op)
         var out = _map_native_ops_py(
@@ -2461,11 +3769,10 @@ def _try_stage_from_capsule(
 
 def _try_extract_native_stage(obj: PythonObject) -> Optional[NativeStage]:
     """Return a `NativeStage` if `obj` is a `NativeStage` or valid capsule."""
-    try:
-        if case .some(ns_ptr) = obj._try_downcast_value[NativeStage]():
-            return ns_ptr[].copy()
-    except:
-        pass
+    if case .some(ns_ptr) = _dual_try_downcast[
+        NativeStage, _TYPE_ID_NATIVE_STAGE
+    ](obj):
+        return ns_ptr[].copy()
     return _try_stage_from_capsule(obj)
 
 
@@ -2473,22 +3780,20 @@ def _try_append_native_ops(
     obj: PythonObject, mut out_ops: List[_NativeOp]
 ) -> Bool:
     """Append compact `_NativeOp`s if `obj` is a NativeStage, valid capsule, or pure-native serial TaskGroup."""
-    try:
-        if case .some(ns_ptr) = obj._try_downcast_value[NativeStage]():
-            out_ops.append(_NativeOp.from_stage(ns_ptr[]))
-            return True
-    except:
-        pass
+    if case .some(ns_ptr) = _dual_try_downcast[
+        NativeStage, _TYPE_ID_NATIVE_STAGE
+    ](obj):
+        out_ops.append(_native_op_from_stage(ns_ptr[]))
+        return True
 
-    try:
-        if case .some(grp_ptr) = obj._try_downcast_value[TaskGroup]():
-            if grp_ptr[].is_pure_native_serial():
-                for op in grp_ptr[]._plan_ops:
-                    out_ops.append(op)
-                return True
-            return False
-    except:
-        pass
+    if case .some(grp_ptr) = _dual_try_downcast[
+        TaskGroup, _TYPE_ID_TASK_GROUP
+    ](obj):
+        if grp_ptr[].is_pure_native_serial():
+            for op in grp_ptr[]._plan_ops:
+                out_ops.append(op)
+            return True
+        return False
 
     ref cpython = Python().cpython()
     if _pycapsule_is_valid(
@@ -2508,11 +3813,8 @@ def _try_append_native_ops(
 
 def _is_nested_task_group(obj: PythonObject) -> Bool:
     """Return `True` if `obj` is a `mojo_mostra.TaskGroup` instance."""
-    try:
-        if case .some(_) = obj._try_downcast_value[TaskGroup]():
-            return True
-    except:
-        pass
+    if case .some(_) = _dual_try_downcast[TaskGroup, _TYPE_ID_TASK_GROUP](obj):
+        return True
     return False
 
 
@@ -2549,11 +3851,10 @@ def _invoke_py_callable(task: PythonObject, msg: PythonObject) -> _CallResult:
 
 def _invoke_nested_group(task: PythonObject, msg: PythonObject) -> _CallResult:
     """Invoke a pre-classified nested `TaskGroup` directly while holding the GIL."""
-    try:
-        if case .some(grp_ptr) = task._try_downcast_value[TaskGroup]():
-            return grp_ptr[]._call_result(msg)
-    except:
-        pass
+    if case .some(grp_ptr) = _dual_try_downcast[
+        TaskGroup, _TYPE_ID_TASK_GROUP
+    ](task):
+        return grp_ptr[]._call_result(msg)
     return _invoke_py_callable(task, msg)
 
 
@@ -2562,33 +3863,15 @@ def _invoke_py(task: PythonObject, msg: PythonObject) -> _CallResult:
 
     Must be called while holding the GIL.
     """
-    try:
-        if case .some(grp_ptr) = task._try_downcast_value[TaskGroup]():
-            return grp_ptr[]._call_result(msg)
-    except:
-        pass
+    if case .some(grp_ptr) = _dual_try_downcast[
+        TaskGroup, _TYPE_ID_TASK_GROUP
+    ](task):
+        return grp_ptr[]._call_result(msg)
 
     if case .some(native) = _try_extract_native_stage(task):
         return native._call_result(msg)
 
     return _invoke_py_callable(task, msg)
-
-
-def _restore_python_exception(var exc: PythonObject) -> PythonObject:
-    """Set CPython's error indicator to `exc` and return a NULL PythonObject.
-
-    Must be called while holding the GIL right before returning to CPython.
-    Uses `PyErr_SetRaisedException` directly so restoration remains resilient
-    even under `RecursionError` or `MemoryError`.
-    """
-    ref cpython = Python().cpython()
-    if Bool(exc._obj_ptr):
-        _restore_raised_exception(exc^.steal_data())
-        return PythonObject(from_owned=PyObjectPtr())
-    var err_type = cpython.get_error_global("PyExc_RuntimeError")
-    var fallback_msg = String("Failed to propagate Python exception")
-    cpython.PyErr_SetString(err_type, fallback_msg.as_c_string_span().ptr())
-    return PythonObject(from_owned=PyObjectPtr())
 
 
 def _tp_call_native_stage(
@@ -2615,19 +3898,15 @@ def _tp_call_native_stage(
     if not arg_ptr:
         return PyObjectPtr()
     var arg = PythonObject(from_borrowed=arg_ptr)
-    try:
-        if case .some(ns_ptr) = py_self._try_downcast_value[NativeStage]():
-            var res = ns_ptr[]._call_result(arg)
-            if case .some(exc) = res.error:
-                _ = _restore_python_exception(exc)
-                return PyObjectPtr()
-            var out = res.value
-            return out^.steal_data()
-    except e:
-        var err_type = cpython.get_error_global("PyExc_RuntimeError")
-        var msg = String(e)
-        cpython.PyErr_SetString(err_type, msg.as_c_string_span().ptr())
-        return PyObjectPtr()
+    if case .some(ns_ptr) = _dual_try_downcast[
+        NativeStage, _TYPE_ID_NATIVE_STAGE
+    ](py_self):
+        var res = ns_ptr[]._call_result(arg)
+        if case .some(exc) = res.error:
+            _ = _restore_python_exception(exc)
+            return PyObjectPtr()
+        var out = res.value
+        return out^.steal_data()
     var err_type = cpython.get_error_global("PyExc_TypeError")
     var msg = String("Expected a mojo_mostra.NativeStage instance")
     cpython.PyErr_SetString(err_type, msg.as_c_string_span().ptr())
@@ -2676,125 +3955,159 @@ def _tp_init_task_group(
         cpython.PyErr_SetString(err_type, msg.as_c_string_span().ptr())
         return -1
 
-    try:
-        _unsafe_init(py_self_ptr, TaskGroup(task=task_obj))
-        return 0
-    except e:
-        var err_type = cpython.get_error_global("PyExc_RuntimeError")
-        var msg = String(e)
-        cpython.PyErr_SetString(err_type, msg.as_c_string_span().ptr())
-        return -1
+    _dual_init_mojo_obj(py_self_ptr, TaskGroup(task=task_obj))
+    return 0
 
 
-__async def _run_py_callable_task[
-    task_orig: ImmOrigin,
-    msg_orig: ImmOrigin,
-    out_orig: MutOrigin,
-    err_orig: MutOrigin,
-](
-    task_ptr: Pointer[PythonObject, task_orig],
-    msg_ptr: Pointer[PythonObject, msg_orig],
-    out_ptr: Pointer[PythonObject, out_orig],
-    err_ptr: Pointer[Optional[PythonObject], err_orig],
+@fieldwise_init
+struct _NativeMapCtx(Copyable, Movable):
+    var ops_base: Pointer[_NativeOp, ImmUntrackedOrigin]
+    var op_len: Int
+    var in_base: Pointer[NativeValue, ImmUntrackedOrigin]
+    var out_base: Pointer[_NativeEvalResult, MutUntrackedOrigin]
+
+
+def _native_map_range_fn(
+    start: Int, end: Int, raw_ctx: OpaquePointer[MutUntrackedOrigin]
 ):
-    with GILAcquired(Python()):
-        var res = _invoke_py_callable(task_ptr[], msg_ptr[])
-        if case .some(exc) = res.error:
-            err_ptr[] = exc
-        else:
-            out_ptr[] = res.value
-
-
-__async def _run_nested_group_task[
-    task_orig: ImmOrigin,
-    msg_orig: ImmOrigin,
-    out_orig: MutOrigin,
-    err_orig: MutOrigin,
-](
-    task_ptr: Pointer[PythonObject, task_orig],
-    msg_ptr: Pointer[PythonObject, msg_orig],
-    out_ptr: Pointer[PythonObject, out_orig],
-    err_ptr: Pointer[Optional[PythonObject], err_orig],
-):
-    with GILAcquired(Python()):
-        var res = _invoke_nested_group(task_ptr[], msg_ptr[])
-        if case .some(exc) = res.error:
-            err_ptr[] = exc
-        else:
-            out_ptr[] = res.value
-
-
-__async def _run_native_ops_task[
-    ops_orig: ImmOrigin,
-    out_orig: MutOrigin,
-](
-    ops_base: Pointer[_NativeOp, ops_orig],
-    op_start: Int,
-    op_len: Int,
-    input: NativeValue,
-    out_ptr: Pointer[_NativeEvalResult, out_orig],
-):
-    # Executes 100% GIL-free on Mojo's asyncrt worker pool.
-    out_ptr[] = _eval_native_ops(ops_base, op_start, op_len, input)
-
-
-__async def _run_arrow_ops_task[
-    ops_orig: ImmOrigin,
-    in_orig: ImmOrigin,
-    out_orig: MutOrigin,
-](
-    ops_base: Pointer[_NativeOp, ops_orig],
-    op_start: Int,
-    op_len: Int,
-    in_ptr: Pointer[ArrowBuffer, in_orig],
-    out_ptr: Pointer[_ArrowEvalResult, out_orig],
-):
-    # Executes 100% GIL-free (CPU or GPU) on Mojo's asyncrt worker pool.
-    out_ptr[] = _eval_arrow_ops(ops_base, op_start, op_len, in_ptr[])
-
-
-__async def _run_native_map_worker[
-    ops_orig: ImmOrigin,
-    in_orig: ImmOrigin,
-    out_orig: MutOrigin,
-    next_orig: MutOrigin,
-](
-    ops_base: Pointer[_NativeOp, ops_orig],
-    op_len: Int,
-    in_base: Pointer[NativeValue, in_orig],
-    out_base: Pointer[_NativeEvalResult, out_orig],
-    next_ptr: Pointer[Atomic[Int64], next_orig],
-    n: Int,
-):
-    while True:
-        var idx = Int(next_ptr[].fetch_add(1))
-        if idx >= n:
-            break
+    var cptr = raw_ctx.unsafe_bitcast[_NativeMapCtx]()
+    var ops_base = cptr[].ops_base
+    var op_len = cptr[].op_len
+    var in_base = cptr[].in_base
+    var out_base = cptr[].out_base
+    for idx in range(start, end):
         out_base[unsafe_offset=idx] = _eval_native_ops(
             ops_base, 0, op_len, in_base[unsafe_offset=idx]
         )
 
 
-__async def _run_arrow_map_worker[
-    ops_orig: ImmOrigin,
-    in_orig: ImmOrigin,
-    out_orig: MutOrigin,
-    next_orig: MutOrigin,
-](
-    ops_base: Pointer[_NativeOp, ops_orig],
-    op_len: Int,
-    in_base: Pointer[ArrowBuffer, in_orig],
-    out_base: Pointer[_ArrowEvalResult, out_orig],
-    next_ptr: Pointer[Atomic[Int64], next_orig],
-    n: Int,
+@fieldwise_init
+struct _ArrowMapCtx(Copyable, Movable):
+    var ops_base: Pointer[_NativeOp, ImmUntrackedOrigin]
+    var op_len: Int
+    var in_base: Pointer[ArrowBuffer, ImmUntrackedOrigin]
+    var out_base: Pointer[_ArrowEvalResult, MutUntrackedOrigin]
+
+
+def _arrow_map_range_fn(
+    start: Int, end: Int, raw_ctx: OpaquePointer[MutUntrackedOrigin]
 ):
-    while True:
-        var idx = Int(next_ptr[].fetch_add(1))
-        if idx >= n:
-            break
+    var cptr = raw_ctx.unsafe_bitcast[_ArrowMapCtx]()
+    var ops_base = cptr[].ops_base
+    var op_len = cptr[].op_len
+    var in_base = cptr[].in_base
+    var out_base = cptr[].out_base
+    for idx in range(start, end):
         out_base[unsafe_offset=idx] = _eval_arrow_ops(
             ops_base, 0, op_len, in_base[unsafe_offset=idx]
         )
+
+
+@fieldwise_init
+struct _AllNativeParCtx(Copyable, Movable):
+    var ops_base: Pointer[_NativeOp, ImmUntrackedOrigin]
+    var entries_base: Pointer[_PlanEntry, ImmUntrackedOrigin]
+    var kind_vals: Pointer[NativeValue, ImmUntrackedOrigin]
+    var res_base: Pointer[_NativeEvalResult, MutUntrackedOrigin]
+
+
+@always_inline
+def _all_native_exec_one(
+    idx: Int, cptr: Pointer[_AllNativeParCtx, MutUntrackedOrigin]
+):
+    var entry = cptr[].entries_base[unsafe_offset=idx]
+    cptr[].res_base[unsafe_offset=idx] = _eval_native_ops(
+        cptr[].ops_base,
+        Int(entry.op_start),
+        Int(entry.op_len),
+        cptr[].kind_vals[unsafe_offset=Int(entry.input_kind)],
+    )
+
+
+def _all_native_branch_fn(
+    idx: Int, raw_ctx: OpaquePointer[MutUntrackedOrigin]
+):
+    _all_native_exec_one(idx, raw_ctx.unsafe_bitcast[_AllNativeParCtx]())
+
+
+def _all_native_range_fn(
+    start: Int, end: Int, raw_ctx: OpaquePointer[MutUntrackedOrigin]
+):
+    var cptr = raw_ctx.unsafe_bitcast[_AllNativeParCtx]()
+    for idx in range(start, end):
+        _all_native_exec_one(idx, cptr)
+
+
+comptime _InvokeTaskFn = def(PythonObject, PythonObject) thin -> _CallResult
+
+
+@fieldwise_init
+struct _GeneralParCtx(Copyable, Movable):
+    var ops_base: Pointer[_NativeOp, ImmUntrackedOrigin]
+    var entries_base: Pointer[_PlanEntry, ImmUntrackedOrigin]
+    var objects_base: Pointer[PythonObject, ImmUntrackedOrigin]
+    var msg_ptr: Pointer[PythonObject, ImmUntrackedOrigin]
+    var is_arrow_base: Pointer[Bool, ImmUntrackedOrigin]
+    var has_spawned_base: Pointer[Bool, ImmUntrackedOrigin]
+    var native_inputs_base: Pointer[NativeValue, ImmUntrackedOrigin]
+    var native_results_base: Pointer[_NativeEvalResult, MutUntrackedOrigin]
+    var arrow_inputs_base: Pointer[ArrowBuffer, ImmUntrackedOrigin]
+    var arrow_results_base: Pointer[_ArrowEvalResult, MutUntrackedOrigin]
+    var values_base: Pointer[PythonObject, MutUntrackedOrigin]
+    var errors_base: Pointer[Optional[PythonObject], MutUntrackedOrigin]
+    var nested_fn: _InvokeTaskFn
+    var py_fn: _InvokeTaskFn
+
+
+def _general_exec_one(
+    idx: Int, cptr: Pointer[_GeneralParCtx, MutUntrackedOrigin]
+):
+    if not cptr[].has_spawned_base[unsafe_offset=idx]:
+        return
+    var entry = cptr[].entries_base[unsafe_offset=idx]
+    if entry.kind == _ENTRY_NATIVE_CHAIN:
+        if cptr[].is_arrow_base[unsafe_offset=idx]:
+            cptr[].arrow_results_base[unsafe_offset=idx] = _eval_arrow_ops(
+                cptr[].ops_base,
+                Int(entry.op_start),
+                Int(entry.op_len),
+                cptr[].arrow_inputs_base[unsafe_offset=idx],
+            )
+        else:
+            cptr[].native_results_base[unsafe_offset=idx] = _eval_native_ops(
+                cptr[].ops_base,
+                Int(entry.op_start),
+                Int(entry.op_len),
+                cptr[].native_inputs_base[unsafe_offset=idx],
+            )
+        return
+
+    var inv_fn = (
+        cptr[].nested_fn if entry.kind
+        == _ENTRY_NESTED_GROUP else cptr[].py_fn
+    )
+    with _ConditionalGILAcquired(Python()):
+        var task_obj = cptr[].objects_base[unsafe_offset=Int(entry.obj_idx)]
+        var msg_obj = cptr[].msg_ptr[]
+        var res = inv_fn(task_obj, msg_obj)
+        if case .some(exc) = res.error:
+            cptr[].errors_base[unsafe_offset=idx] = exc
+        else:
+            cptr[].values_base[unsafe_offset=idx] = res.value
+
+
+def _general_branch_fn(
+    idx: Int, raw_ctx: OpaquePointer[MutUntrackedOrigin]
+):
+    _general_exec_one(idx, raw_ctx.unsafe_bitcast[_GeneralParCtx]())
+
+
+def _general_range_fn(
+    start: Int, end: Int, raw_ctx: OpaquePointer[MutUntrackedOrigin]
+):
+    var cptr = raw_ctx.unsafe_bitcast[_GeneralParCtx]()
+    for idx in range(start, end):
+        _general_exec_one(idx, cptr)
 
 
 def _map_arrow_ops_py(
@@ -2805,7 +4118,7 @@ def _map_arrow_ops_py(
     """Execute a pure-native Arrow `_NativeOp` chain across an iterable of Arrow columns GIL-free."""
     ref cpython = Python().cpython()
     var mc_ptr = max_concurrency_obj._obj_ptr
-    if cpython.PyBool_Check(mc_ptr) != 0 or cpython.PyLong_Check(mc_ptr) == 0:
+    if _py_bool_check(mc_ptr) or not _py_long_check(mc_ptr):
         return _restore_python_exception(
             _make_py_error(
                 "TypeError",
@@ -2866,35 +4179,33 @@ def _map_arrow_ops_py(
     var outputs = List[_ArrowEvalResult](length=n, fill=_ArrowEvalResult())
     var out_base = outputs.unsafe_ptr()
 
-    var workers = min(max_conc, n) if max_conc > 0 else min(
-        max(num_logical_cores(), 1), n
-    )
+    var pool = WorkStealingPool.global_pool()
+    var pool_workers = pool[].num_workers()
+    var workers = min(max_conc, n) if max_conc > 0 else min(pool_workers, n)
     if workers <= 1 or n == 1:
-        with GILReleased(Python()):
+        with _ConditionalGILReleased(Python()):
             for i in range(n):
                 out_base[unsafe_offset=i] = _eval_arrow_ops(
                     ops_base, 0, op_len, in_base[unsafe_offset=i]
                 )
     else:
-        var next_idx = Atomic[Int64](0)
-        var next_ptr = Pointer(to=next_idx)
-        with GILReleased(Python()):
-            var tg = TG()
-            for _ in range(workers - 1):
-                tg.create_task(
-                    _run_arrow_map_worker(
-                        ops_base, op_len, in_base, out_base, next_ptr, n
-                    )
-                )
-            while True:
-                var idx = Int(next_idx.fetch_add(1))
-                if idx >= n:
-                    break
-                out_base[unsafe_offset=idx] = _eval_arrow_ops(
-                    ops_base, 0, op_len, in_base[unsafe_offset=idx]
-                )
-            tg.wait()
-        keep(next_idx)
+        var max_w = max_conc if max_conc > 0 else 0
+        var map_ctx = _ArrowMapCtx(
+            ops_base=ops_base.unsafe_origin_cast[ImmUntrackedOrigin](),
+            op_len=op_len,
+            in_base=in_base.unsafe_origin_cast[ImmUntrackedOrigin](),
+            out_base=out_base.unsafe_origin_cast[MutUntrackedOrigin](),
+        )
+        var map_ctx_opaque = (
+            Pointer(to=map_ctx)
+            .unsafe_bitcast[NoneType]()
+            .unsafe_origin_cast[MutUntrackedOrigin]()
+        )
+        with _ConditionalGILReleased(Python()):
+            pool[].parallel_for[_arrow_map_range_fn](
+                n, 1, map_ctx_opaque, max_workers=max_w
+            )
+        keep(map_ctx)
         keep(ops)
         keep(inputs)
         keep(outputs)
@@ -2935,7 +4246,7 @@ def _map_native_ops_py(
         return _restore_python_exception(_native_status_to_error(valid_st))
     ref cpython = Python().cpython()
     var mc_ptr = max_concurrency_obj._obj_ptr
-    if cpython.PyBool_Check(mc_ptr) != 0 or cpython.PyLong_Check(mc_ptr) == 0:
+    if _py_bool_check(mc_ptr) or not _py_long_check(mc_ptr):
         return _restore_python_exception(
             _make_py_error(
                 "TypeError",
@@ -2992,9 +4303,9 @@ def _map_native_ops_py(
     var outputs = List[_NativeEvalResult](unsafe_uninit_length=n)
     var out_base = outputs.unsafe_ptr()
 
-    var workers = min(max_conc, n) if max_conc > 0 else min(
-        max(num_logical_cores(), 1), n
-    )
+    var pool = WorkStealingPool.global_pool()
+    var pool_workers = pool[].num_workers()
+    var workers = min(max_conc, n) if max_conc > 0 else min(pool_workers, n)
     if workers <= 1 or n == 1:
         if all_short_arith and n <= 64:
             for i in range(n):
@@ -3002,34 +4313,37 @@ def _map_native_ops_py(
                     ops_base, 0, op_len, in_base[unsafe_offset=i]
                 )
         else:
-            with GILReleased(Python()):
+            with _ConditionalGILReleased(Python()):
                 for i in range(n):
                     out_base[unsafe_offset=i] = _eval_native_ops(
                         ops_base, 0, op_len, in_base[unsafe_offset=i]
                     )
     else:
-        var next_idx = Atomic[Int64](0)
-        var next_ptr = Pointer(to=next_idx)
-        with GILReleased(Python()):
-            var tg = TG()
-            for _ in range(workers - 1):
-                tg.create_task(
-                    _run_native_map_worker(
-                        ops_base, op_len, in_base, out_base, next_ptr, n
-                    )
-                )
-            while True:
-                var idx = Int(next_idx.fetch_add(1))
-                if idx >= n:
-                    break
-                out_base[unsafe_offset=idx] = _eval_native_ops(
-                    ops_base, 0, op_len, in_base[unsafe_offset=idx]
-                )
-            tg.wait()
+        var max_w = max_conc if max_conc > 0 else 0
+        var grain = (
+            min(256, max(1, n // max(pool_workers * 4, 1)))
+            if all_short_arith
+            else 1
+        )
+        var map_ctx = _NativeMapCtx(
+            ops_base=ops_base.unsafe_origin_cast[ImmUntrackedOrigin](),
+            op_len=op_len,
+            in_base=in_base.unsafe_origin_cast[ImmUntrackedOrigin](),
+            out_base=out_base.unsafe_origin_cast[MutUntrackedOrigin](),
+        )
+        var map_ctx_opaque = (
+            Pointer(to=map_ctx)
+            .unsafe_bitcast[NoneType]()
+            .unsafe_origin_cast[MutUntrackedOrigin]()
+        )
+        with _ConditionalGILReleased(Python()):
+            pool[].parallel_for[_native_map_range_fn](
+                n, grain, map_ctx_opaque, max_workers=max_w
+            )
+        keep(map_ctx)
         keep(ops)
         keep(inputs)
         keep(outputs)
-        keep(next_idx)
 
     var list_ptr = cpython.PyList_New(Py_ssize_t(n))
     if not list_ptr:
@@ -3055,33 +4369,6 @@ def _map_native_ops_py(
 # ===----------------------------------------------------------------------=== #
 # Capsule & Factory Helpers Exported to Python
 # ===----------------------------------------------------------------------=== #
-
-
-struct _IntLinearCtx(Copyable, Movable):
-    var scale: Int64
-    var bias: Int64
-
-    def __init__(out self, scale: Int64, bias: Int64):
-        self.scale = scale
-        self.bias = bias
-
-
-def _capsule_int_linear_fn(
-    x: Int64, ctx: Optional[OpaquePointer[MutUntrackedOrigin]]
-) abi("C") -> Int64:
-    if case .some(raw_ctx) = ctx:
-        var p = raw_ctx.unsafe_bitcast[_IntLinearCtx]()
-        var acc = Int128(p[].scale) * Int128(x) + Int128(p[].bias)
-        return Int64(acc)
-    return x
-
-
-def _delete_int_linear_ctx(raw_ctx: OpaquePointer[MutUntrackedOrigin]) abi("C"):
-    dealloc(
-        ThinAllocation(
-            unsafe_owned_ptr=raw_ctx.unsafe_bitcast[_IntLinearCtx]()
-        ).unsafe_with_layout(Layout[_IntLinearCtx].single())
-    )
 
 
 def _destroy_int_linear_capsule(capsule: PyObjectPtr) abi("C"):
@@ -3125,7 +4412,9 @@ def native_from_capsule(
     var stage_name = String(py=name)
     if case .some(stage) = _try_stage_from_capsule(capsule, stage_name):
         var owned_stage = stage.copy()
-        return PythonObject(alloc=owned_stage^)
+        return _dual_alloc_mojo_obj[NativeStage, _TYPE_ID_NATIVE_STAGE](
+            owned_stage^
+        )
     return _restore_python_exception(
         _make_py_error(
             "TypeError",
@@ -3167,7 +4456,7 @@ def native_int_linear(
         i_p0=s,
         i_p1=b,
     )
-    return PythonObject(alloc=stage^)
+    return _dual_alloc_mojo_obj[NativeStage, _TYPE_ID_NATIVE_STAGE](stage^)
 
 
 def native_float_linear(
@@ -3197,7 +4486,7 @@ def native_float_linear(
         f_p0=s,
         f_p1=b,
     )
-    return PythonObject(alloc=stage^)
+    return _dual_alloc_mojo_obj[NativeStage, _TYPE_ID_NATIVE_STAGE](stage^)
 
 
 def native_float_poly(
@@ -3230,7 +4519,7 @@ def native_float_poly(
         f_p1=p1,
         f_p2=p2,
     )
-    return PythonObject(alloc=stage^)
+    return _dual_alloc_mojo_obj[NativeStage, _TYPE_ID_NATIVE_STAGE](stage^)
 
 
 def native_cpu_work(
@@ -3259,7 +4548,7 @@ def native_cpu_work(
         None,
         i_p0=iters,
     )
-    return PythonObject(alloc=stage^)
+    return _dual_alloc_mojo_obj[NativeStage, _TYPE_ID_NATIVE_STAGE](stage^)
 
 
 def make_int_linear_capsule(
@@ -3395,7 +4684,7 @@ def native_arrow_int_linear(
         i_p1=b_res[0],
         f_p0=gpu_flag,
     )
-    return PythonObject(alloc=stage^)
+    return _dual_alloc_mojo_obj[NativeStage, _TYPE_ID_NATIVE_STAGE](stage^)
 
 
 def native_arrow_float_linear(
@@ -3431,7 +4720,7 @@ def native_arrow_float_linear(
         f_p0=s,
         f_p1=b,
     )
-    return PythonObject(alloc=stage^)
+    return _dual_alloc_mojo_obj[NativeStage, _TYPE_ID_NATIVE_STAGE](stage^)
 
 
 def native_arrow_float_poly(
@@ -3471,7 +4760,7 @@ def native_arrow_float_poly(
         f_p1=p1,
         f_p2=p2,
     )
-    return PythonObject(alloc=stage^)
+    return _dual_alloc_mojo_obj[NativeStage, _TYPE_ID_NATIVE_STAGE](stage^)
 
 
 struct _ArrowFloatLinearCtx(Copyable, Movable):
@@ -3603,6 +4892,8 @@ def _register_gpu_backend(
     float_chain_fn: _GpuFloatChainFn,
     int_linear_fn: _GpuIntLinearFn,
     float_linear_buf_fn: _GpuFloatLinearBufFn,
+    dlpack_chain_fn: Optional[_GpuDlpackChainFn] = None,
+    copy_to_host_fn: Optional[_DevCopyToHostFn] = None,
 ):
     """Register optional MAX GPU kernel dispatch callbacks during module initialization.
 
@@ -3611,6 +4902,8 @@ def _register_gpu_backend(
         float_chain_fn: Callback executing fused float64 Arrow chains on the GPU.
         int_linear_fn: Callback executing int64 Arrow linear stages on the GPU.
         float_linear_buf_fn: Callback executing pointer-to-pointer float64 linear stages on the GPU.
+        dlpack_chain_fn: Optional callback executing device-resident DLPack chains on the GPU.
+        copy_to_host_fn: Optional callback copying device-resident buffers back to host memory.
     """
     try:
         var cache = _CAPI_CACHE.get_or_create_ptr()
@@ -3618,170 +4911,451 @@ def _register_gpu_backend(
         cache[].gpu_float_chain_fn = float_chain_fn
         cache[].gpu_int_linear_fn = int_linear_fn
         cache[].gpu_float_linear_buf_fn = float_linear_buf_fn
+        if case .some(dlp_fn) = dlpack_chain_fn:
+            cache[].has_gpu_dlpack_fn = True
+            cache[].gpu_dlpack_chain_fn = dlp_fn
+        else:
+            cache[].has_gpu_dlpack_fn = False
+            cache[].gpu_dlpack_chain_fn = _dummy_gpu_dlpack_chain
+        cache[].gpu_copy_to_host_fn = copy_to_host_fn
     except:
         pass
 
 
+def runtime_backend_info() raises -> PythonObject:
+    """Return active Mostra native runtime backend metadata.
+
+    Returns:
+        Python dictionary containing `"backend"`, `"pool_workers"`, and
+        `"gil_disabled"`.
+
+    Raises:
+        Error if Python dictionary construction fails.
+    """
+    var workers = WorkStealingPool.global_pool()[].num_workers()
+    var gil_dis = _is_gil_disabled()
+    return Python.dict(
+        backend=PythonObject("work_stealing"),
+        pool_workers=PythonObject(workers),
+        gil_disabled=PythonObject(gil_dis),
+    )
+
+
 def _init_mojo_mostra_module() -> PythonObject:
-    """Build and finalize the `mojo_mostra` CPython extension module.
+    """Build and finalize the `mojo_mostra` CPython extension module (dual-ABI: GIL & PEP 703).
 
     Returns:
         The initialized Python module object.
     """
     try:
+        initialize_runtime()
         _ = _CAPI_CACHE.get_or_create_ptr()
-        var mostra = PythonModuleBuilder("mojo_mostra")
 
-        ref tg_builder = (
-            mostra.add_type[TaskGroup]("mojo_mostra.TaskGroup")
-            .def_staticmethod[TaskGroup.from_tasks](
+        var mod_methods = List[PyMethodDef]()
+        mod_methods.append(
+            _make_cfunc_def(
+                _wrap_fn_1[_set_arrow_wrapper],
+                "_set_arrow_wrapper",
+                _METH_O,
+                "Register the Python ArrowArray wrapper constructor.",
+            )
+        )
+        mod_methods.append(
+            _make_cfunc_def(
+                _wrap_fn_0[has_gpu],
+                "has_gpu",
+                _METH_NOARGS,
+                "Return True if a supported GPU accelerator is available.",
+            )
+        )
+        mod_methods.append(
+            _make_cfunc_def(
+                _wrap_fn_0[runtime_backend_info],
+                "runtime_backend_info",
+                _METH_NOARGS,
+                "Return Mostra native runtime backend metadata.",
+            )
+        )
+        mod_methods.append(
+            _make_cfunc_def(
+                _wrap_fn_2[native_from_capsule],
+                "native_from_capsule",
+                _METH_VARARGS,
+                "Wrap a mostra.native_stage.v1 PyCapsule into a NativeStage.",
+            )
+        )
+        mod_methods.append(
+            _make_cfunc_def(
+                _wrap_fn_3[native_int_linear],
+                "native_int_linear",
+                _METH_VARARGS,
+                "Create a GIL-free integer linear NativeStage (scale * x + bias).",
+            )
+        )
+        mod_methods.append(
+            _make_cfunc_def(
+                _wrap_fn_3[native_float_linear],
+                "native_float_linear",
+                _METH_VARARGS,
+                "Create a GIL-free float64 linear NativeStage (scale * x + bias).",
+            )
+        )
+        mod_methods.append(
+            _make_cfunc_def(
+                _wrap_fn_4[native_float_poly],
+                "native_float_poly",
+                _METH_VARARGS,
+                "Create a GIL-free quadratic float64 NativeStage (c2*x^2 + c1*x + c0).",
+            )
+        )
+        mod_methods.append(
+            _make_cfunc_def(
+                _wrap_fn_2[native_cpu_work],
+                "native_cpu_work",
+                _METH_VARARGS,
+                "Create a deterministic GIL-free Mojo CPU compute NativeStage.",
+            )
+        )
+        mod_methods.append(
+            _make_cfunc_def(
+                _wrap_fn_4[native_arrow_int_linear],
+                "native_arrow_int_linear",
+                _METH_VARARGS,
+                "Create a GIL-free (CPU or GPU) Arrow int64 linear NativeStage.",
+            )
+        )
+        mod_methods.append(
+            _make_cfunc_def(
+                _wrap_fn_4[native_arrow_float_linear],
+                "native_arrow_float_linear",
+                _METH_VARARGS,
+                "Create a GIL-free (CPU or GPU) Arrow float64 linear NativeStage.",
+            )
+        )
+        mod_methods.append(
+            _make_cfunc_def(
+                _wrap_fn_5[native_arrow_float_poly],
+                "native_arrow_float_poly",
+                _METH_VARARGS,
+                "Create a GIL-free (CPU or GPU) Arrow float64 polynomial NativeStage.",
+            )
+        )
+        mod_methods.append(
+            _make_cfunc_def(
+                _wrap_fn_2[make_int_linear_capsule],
+                "make_int_linear_capsule",
+                _METH_VARARGS,
+                "Create a mostra.native_stage.v1 PyCapsule implementing scale * x + bias.",
+            )
+        )
+        mod_methods.append(
+            _make_cfunc_def(
+                _wrap_fn_3[make_arrow_float_linear_capsule],
+                "make_arrow_float_linear_capsule",
+                _METH_VARARGS,
+                "Create a mostra.native_stage.v1 Arrow float64 PyCapsule implementing scale * x + bias.",
+            )
+        )
+
+        var mod = _create_dual_abi_module("mojo_mostra", mod_methods)
+
+        # Register mojo_mostra.TaskGroup
+        var tg_methods = List[PyMethodDef]()
+        tg_methods.append(
+            _make_cfunc_def(
+                _wrap_fn_2[TaskGroup.from_tasks],
                 "from_tasks",
+                _METH_VARARGS | _METH_STATIC,
                 "Build a TaskGroup from a sequence of tasks and mode (0 serial, 1 parallel) in O(N).",
             )
-            .def_method[TaskGroup.with_task](
+        )
+        tg_methods.append(
+            _make_cfunc_def(
+                _wrap_method_2[TaskGroup, _TYPE_ID_TASK_GROUP, TaskGroup.with_task],
                 "with_task",
+                _METH_VARARGS,
                 "Return a new TaskGroup with an additional task without mutating self.",
             )
-            .def_method[TaskGroup.call]("call", "Execute this task group.")
-            .def_method[TaskGroup.get_mode](
+        )
+        tg_methods.append(
+            _make_cfunc_def(
+                _wrap_o_method[TaskGroup, _TYPE_ID_TASK_GROUP, TaskGroup.call],
+                "call",
+                _METH_O,
+                "Execute this task group.",
+            )
+        )
+        tg_methods.append(
+            _make_cfunc_def(
+                _wrap_noargs_method[TaskGroup, _TYPE_ID_TASK_GROUP, TaskGroup.get_mode],
                 "get_mode",
+                _METH_NOARGS,
                 "Return this task group's execution mode (-1 undefined, 0 serial, 1 parallel).",
             )
-            .def_method[TaskGroup.get_tasks](
+        )
+        tg_methods.append(
+            _make_cfunc_def(
+                _wrap_noargs_method[TaskGroup, _TYPE_ID_TASK_GROUP, TaskGroup.get_tasks],
                 "get_tasks",
+                _METH_NOARGS,
                 "Return a shallow Python list of tasks contained in this group.",
             )
-            .def_method[TaskGroup.is_pure_native](
+        )
+        tg_methods.append(
+            _make_cfunc_def(
+                _wrap_noargs_method[
+                    TaskGroup, _TYPE_ID_TASK_GROUP, TaskGroup.is_pure_native
+                ],
                 "is_pure_native",
+                _METH_NOARGS,
                 "Return True if this TaskGroup is a pure-native serial chain supporting GIL-free map_list.",
             )
-            .def_method[TaskGroup.map_list](
+        )
+        tg_methods.append(
+            _make_cfunc_def(
+                _wrap_method_2[TaskGroup, _TYPE_ID_TASK_GROUP, TaskGroup.map_list],
                 "map_list",
+                _METH_VARARGS,
                 "Execute a pure-native serial TaskGroup over an iterable completely GIL-free.",
             )
         )
-        tg_builder._insert_slot(PyType_Slot.tp_init(_tp_init_task_group))
+        var tg_slots = List[PyType_Slot]()
+        tg_slots.append(PyType_Slot.tp_init(_tp_init_task_group))
+        _register_dual_abi_type[TaskGroup, _TYPE_ID_TASK_GROUP](
+            mod, "mojo_mostra.TaskGroup", "TaskGroup", tg_methods, tg_slots
+        )
 
-        ref ns_builder = (
-            mostra.add_type[NativeStage]("mojo_mostra.NativeStage")
-            .def_py_init[NativeStage.py_init]()
-            .def_method[NativeStage.call](
-                "call", "Execute this native stage without holding the GIL."
+        # Register mojo_mostra.NativeStage
+        var ns_methods = List[PyMethodDef]()
+        ns_methods.append(
+            _make_cfunc_def(
+                _wrap_o_method[NativeStage, _TYPE_ID_NATIVE_STAGE, NativeStage.call],
+                "call",
+                _METH_O,
+                "Execute this native stage without holding the GIL.",
             )
-            .def_method[NativeStage.get_name](
-                "get_name", "Return this native stage's name."
+        )
+        ns_methods.append(
+            _make_cfunc_def(
+                _wrap_noargs_method[
+                    NativeStage, _TYPE_ID_NATIVE_STAGE, NativeStage.get_name
+                ],
+                "get_name",
+                _METH_NOARGS,
+                "Return this native stage's name.",
             )
-            .def_method[NativeStage.get_kind](
-                "get_kind", "Return this native stage's ABI input kind."
+        )
+        ns_methods.append(
+            _make_cfunc_def(
+                _wrap_noargs_method[
+                    NativeStage, _TYPE_ID_NATIVE_STAGE, NativeStage.get_kind
+                ],
+                "get_kind",
+                _METH_NOARGS,
+                "Return this native stage's ABI input kind.",
             )
-            .def_method[NativeStage.is_gil_free](
-                "is_gil_free", "Return True for GIL-free native stages."
+        )
+        ns_methods.append(
+            _make_cfunc_def(
+                _wrap_noargs_method[
+                    NativeStage, _TYPE_ID_NATIVE_STAGE, NativeStage.is_gil_free
+                ],
+                "is_gil_free",
+                _METH_NOARGS,
+                "Return True for GIL-free native stages.",
             )
-            .def_method[NativeStage.map_list](
+        )
+        ns_methods.append(
+            _make_cfunc_def(
+                _wrap_method_2[
+                    NativeStage, _TYPE_ID_NATIVE_STAGE, NativeStage.map_list
+                ],
                 "map_list",
+                _METH_VARARGS,
                 "Execute this native stage over an iterable completely GIL-free.",
+            )
+        )
+        var ns_slots = List[PyType_Slot]()
+        ns_slots.append(
+            PyType_Slot.tp_init(
+                _tp_init_disallow[
+                    "Use mojo_mostra.native_from_capsule or built-in native_* factories to construct a NativeStage."
+                ]
             )
         )
         var ns_call_fn = _tp_call_native_stage
         var ns_call_opaque = Pointer(to=ns_call_fn).unsafe_bitcast[
             OpaquePointer[MutUntrackedOrigin]
         ]()[]
-        ns_builder._insert_slot(PyType_Slot(_PY_TP_CALL, ns_call_opaque))
+        ns_slots.append(PyType_Slot(_PY_TP_CALL, ns_call_opaque))
+        _register_dual_abi_type[NativeStage, _TYPE_ID_NATIVE_STAGE](
+            mod, "mojo_mostra.NativeStage", "NativeStage", ns_methods, ns_slots
+        )
 
-        _ = (
-            mostra.add_type[ArrowBuffer]("mojo_mostra.ArrowBuffer")
-            .def_py_init[ArrowBuffer.py_init]()
-            .def_staticmethod[ArrowBuffer.from_py](
+        # Register mojo_mostra.ArrowBuffer
+        var ab_methods = List[PyMethodDef]()
+        ab_methods.append(
+            _make_cfunc_def(
+                _wrap_fn_2[ArrowBuffer.from_py],
                 "from_py",
+                _METH_VARARGS | _METH_STATIC,
                 "Construct an ArrowBuffer from a Python sequence, ArrowArray, or __arrow_c_array__ object.",
             )
-            .def_method[ArrowBuffer.length](
-                "length", "Return number of elements."
+        )
+        ab_methods.append(
+            _make_kw_cfunc_def(
+                _wrap_kw_method[ArrowBuffer.from_buffer],
+                "from_buffer",
+                _METH_VARARGS | _METH_KEYWORDS | _METH_STATIC,
+                "Construct an ArrowBuffer from a PEP 3118 / PEP 688 buffer object.",
             )
-            .def_method[ArrowBuffer.get_dtype](
-                "get_dtype", "Return dtype string ('float64' or 'int64')."
+        )
+        ab_methods.append(
+            _make_kw_cfunc_def(
+                _wrap_kw_method[ArrowBuffer.from_dlpack],
+                "from_dlpack",
+                _METH_VARARGS | _METH_KEYWORDS | _METH_STATIC,
+                "Construct an ArrowBuffer from a __dlpack__ provider or 'dltensor' PyCapsule.",
             )
-            .def_method[ArrowBuffer.nbytes](
-                "nbytes", "Return data buffer size in bytes."
+        )
+        ab_methods.append(
+            _make_cfunc_def(
+                _wrap_noargs_method[
+                    ArrowBuffer, _TYPE_ID_ARROW_BUFFER, ArrowBuffer.length
+                ],
+                "length",
+                _METH_NOARGS,
+                "Return number of elements.",
             )
-            .def_method[ArrowBuffer.data_ptr](
-                "data_ptr", "Return raw memory address of contiguous buffer."
+        )
+        ab_methods.append(
+            _make_cfunc_def(
+                _wrap_noargs_method[
+                    ArrowBuffer, _TYPE_ID_ARROW_BUFFER, ArrowBuffer.get_dtype
+                ],
+                "get_dtype",
+                _METH_NOARGS,
+                "Return dtype string ('float64' or 'int64').",
             )
-            .def_method[ArrowBuffer.get_item](
-                "get_item", "Return element at index."
+        )
+        ab_methods.append(
+            _make_cfunc_def(
+                _wrap_noargs_method[
+                    ArrowBuffer, _TYPE_ID_ARROW_BUFFER, ArrowBuffer.nbytes
+                ],
+                "nbytes",
+                _METH_NOARGS,
+                "Return data buffer size in bytes.",
             )
-            .def_method[ArrowBuffer.slice_buffer](
-                "slice_buffer", "Return a sliced ArrowBuffer."
+        )
+        ab_methods.append(
+            _make_cfunc_def(
+                _wrap_noargs_method[
+                    ArrowBuffer, _TYPE_ID_ARROW_BUFFER, ArrowBuffer.data_ptr
+                ],
+                "data_ptr",
+                _METH_NOARGS,
+                "Return raw memory address of contiguous buffer.",
             )
-            .def_method[ArrowBuffer.to_list](
-                "to_list", "Convert ArrowBuffer to a Python list."
+        )
+        ab_methods.append(
+            _make_cfunc_def(
+                _wrap_o_method[
+                    ArrowBuffer, _TYPE_ID_ARROW_BUFFER, ArrowBuffer.get_item
+                ],
+                "get_item",
+                _METH_O,
+                "Return element at index.",
             )
-            .def_method[ArrowBuffer.export_c_capsules](
+        )
+        ab_methods.append(
+            _make_cfunc_def(
+                _wrap_method_3[
+                    ArrowBuffer, _TYPE_ID_ARROW_BUFFER, ArrowBuffer.slice_buffer
+                ],
+                "slice_buffer",
+                _METH_VARARGS,
+                "Return a sliced ArrowBuffer.",
+            )
+        )
+        ab_methods.append(
+            _make_cfunc_def(
+                _wrap_noargs_method[
+                    ArrowBuffer, _TYPE_ID_ARROW_BUFFER, ArrowBuffer.to_list
+                ],
+                "to_list",
+                _METH_NOARGS,
+                "Convert ArrowBuffer to a Python list.",
+            )
+        )
+        ab_methods.append(
+            _make_cfunc_def(
+                _wrap_noargs_pyobj_method[ArrowBuffer.export_c_capsules],
                 "export_c_capsules",
+                _METH_NOARGS,
                 "Export ('arrow_schema', 'arrow_array') PyCapsules.",
             )
         )
+        ab_methods.append(
+            _make_cfunc_def(
+                _wrap_noargs_pyobj_method[ArrowBuffer.export_dlpack],
+                "export_dlpack",
+                _METH_NOARGS,
+                "Export an unconsumed 'dltensor' DLPack PyCapsule.",
+            )
+        )
+        ab_methods.append(
+            _make_cfunc_def(
+                _wrap_noargs_method[
+                    ArrowBuffer, _TYPE_ID_ARROW_BUFFER, ArrowBuffer.dlpack_device
+                ],
+                "dlpack_device",
+                _METH_NOARGS,
+                "Return (device_type, device_id) DLPack residency tuple.",
+            )
+        )
+        ab_methods.append(
+            _make_kw_cfunc_def(
+                _wrap_kw_method[ArrowBuffer.__dlpack__],
+                "__dlpack__",
+                _METH_VARARGS | _METH_KEYWORDS,
+                "Export an unconsumed 'dltensor' DLPack PyCapsule.",
+            )
+        )
+        ab_methods.append(
+            _make_cfunc_def(
+                _wrap_noargs_method[
+                    ArrowBuffer,
+                    _TYPE_ID_ARROW_BUFFER,
+                    ArrowBuffer.__dlpack_device__,
+                ],
+                "__dlpack_device__",
+                _METH_NOARGS,
+                "Return (device_type, device_id) DLPack residency tuple.",
+            )
+        )
+        var ab_slots = List[PyType_Slot]()
+        ab_slots.append(
+            PyType_Slot.tp_init(
+                _tp_init_disallow[
+                    "Use mostra.ArrowArray(...) or mojo_mostra.ArrowBuffer.from_py(...) to construct an ArrowBuffer."
+                ]
+            )
+        )
+        var ab_getbuf_fn: PyGetBufferProc = _arrow_buffer_getbuffer
+        var ab_getbuf_opaque = Pointer(to=ab_getbuf_fn).unsafe_bitcast[
+            OpaquePointer[MutUntrackedOrigin]
+        ]()[]
+        ab_slots.append(PyType_Slot(Py_bf_getbuffer, ab_getbuf_opaque))
+        var ab_relbuf_fn: PyReleaseBufferProc = _arrow_buffer_releasebuffer
+        var ab_relbuf_opaque = Pointer(to=ab_relbuf_fn).unsafe_bitcast[
+            OpaquePointer[MutUntrackedOrigin]
+        ]()[]
+        ab_slots.append(PyType_Slot(Py_bf_releasebuffer, ab_relbuf_opaque))
+        _register_dual_abi_type[ArrowBuffer, _TYPE_ID_ARROW_BUFFER](
+            mod, "mojo_mostra.ArrowBuffer", "ArrowBuffer", ab_methods, ab_slots
+        )
 
-        mostra.def_function[_set_arrow_wrapper](
-            "_set_arrow_wrapper",
-            "Register the Python ArrowArray wrapper constructor.",
-        )
-        mostra.def_function[has_gpu](
-            "has_gpu",
-            "Return True if a supported GPU accelerator is available.",
-        )
-        mostra.def_function[native_from_capsule](
-            "native_from_capsule",
-            "Wrap a mostra.native_stage.v1 PyCapsule into a NativeStage.",
-        )
-        mostra.def_function[native_int_linear](
-            "native_int_linear",
-            "Create a GIL-free integer linear NativeStage (scale * x + bias).",
-        )
-        mostra.def_function[native_float_linear](
-            "native_float_linear",
-            "Create a GIL-free float64 linear NativeStage (scale * x + bias).",
-        )
-        mostra.def_function[native_float_poly](
-            "native_float_poly",
-            "Create a GIL-free quadratic float64 NativeStage (c2*x^2 + c1*x + c0).",
-        )
-        mostra.def_function[native_cpu_work](
-            "native_cpu_work",
-            "Create a deterministic GIL-free Mojo CPU compute NativeStage.",
-        )
-        mostra.def_function[native_arrow_int_linear](
-            "native_arrow_int_linear",
-            "Create a GIL-free (CPU or GPU) Arrow int64 linear NativeStage.",
-        )
-        mostra.def_function[native_arrow_float_linear](
-            "native_arrow_float_linear",
-            "Create a GIL-free (CPU or GPU) Arrow float64 linear NativeStage.",
-        )
-        mostra.def_function[native_arrow_float_poly](
-            "native_arrow_float_poly",
-            "Create a GIL-free (CPU or GPU) Arrow float64 polynomial NativeStage.",
-        )
-        mostra.def_function[make_int_linear_capsule](
-            "make_int_linear_capsule",
-            "Create a mostra.native_stage.v1 PyCapsule implementing scale * x + bias.",
-        )
-        mostra.def_function[make_arrow_float_linear_capsule](
-            "make_arrow_float_linear_capsule",
-            "Create a mostra.native_stage.v1 Arrow float64 PyCapsule implementing scale * x + bias.",
-        )
-
-        var mod = mostra.finalize()
-        var builtins = Python.import_module("builtins")
-        var tg_type = mod.__getattr__("mojo_mostra.TaskGroup")
-        mod.TaskGroup = tg_type
-        _ = builtins.delattr(mod, "mojo_mostra.TaskGroup")
-        var ns_type = mod.__getattr__("mojo_mostra.NativeStage")
-        mod.NativeStage = ns_type
-        _ = builtins.delattr(mod, "mojo_mostra.NativeStage")
-        var ab_type = mod.__getattr__("mojo_mostra.ArrowBuffer")
-        mod.ArrowBuffer = ab_type
-        _ = builtins.delattr(mod, "mojo_mostra.ArrowBuffer")
         return mod
     except e:
         abort(String("failed to create Python module: ", e))
@@ -4037,7 +5611,9 @@ struct TaskGroup(Movable, Writable):
         mut self, t: PythonObject, mode: Int
     ) raises:
         if mode == Self.Parallel.mode:
-            if case .some(rhs_ptr) = t._try_downcast_value[TaskGroup]():
+            if case .some(rhs_ptr) = _dual_try_downcast[
+                TaskGroup, _TYPE_ID_TASK_GROUP
+            ](t):
                 if rhs_ptr[].mode == Self.Parallel.mode:
                     for obj in rhs_ptr[].objects:
                         self.objects.append(obj)
@@ -4054,7 +5630,9 @@ struct TaskGroup(Movable, Writable):
             return
 
         var new_group = TaskGroup(mode=mode)
-        new_group.objects.append(PythonObject(alloc=self.copy()))
+        new_group.objects.append(
+            _dual_alloc_mojo_obj[TaskGroup, _TYPE_ID_TASK_GROUP](self.copy())
+        )
         new_group._append_parallel_or_single(t, mode)
         new_group._rebuild_plan()
         self = new_group^
@@ -4123,7 +5701,7 @@ struct TaskGroup(Movable, Writable):
             var e0 = self._plan_entries[0]
             var in0 = kind_vals[Int(e0.input_kind)]
             var eval0: _NativeEvalResult
-            with GILReleased(Python()):
+            with _ConditionalGILReleased(Python()):
                 eval0 = _eval_native_ops(
                     ops_base, Int(e0.op_start), Int(e0.op_len), in0
                 )
@@ -4141,33 +5719,49 @@ struct TaskGroup(Movable, Writable):
             _ = cpython.PyTuple_SetItem(tp_ptr, 0, item0^.steal_data())
             return _CallResult(PythonObject(from_owned=tp_ptr))
 
-        var last = count - 1
+        var pool = WorkStealingPool.global_pool()
+        var entries_base = (
+            self._plan_entries.unsafe_ptr()
+            .as_imm()
+            .unsafe_origin_cast[ImmUntrackedOrigin]()
+        )
+        var kind_vals_ptr = (
+            kind_vals.unsafe_ptr()
+            .as_imm()
+            .unsafe_origin_cast[ImmUntrackedOrigin]()
+        )
+
         if count <= _STACK_PAR_LIMIT:
             var res_arr = Array[_NativeEvalResult, _STACK_PAR_LIMIT](
                 fill=_NativeEvalResult()
             )
-            var res_base = res_arr.unsafe_ptr()
-            with GILReleased(Python()):
-                var tg = TG()
-                for idx in range(last):
-                    var entry = self._plan_entries[idx]
-                    tg.create_task(
-                        _run_native_ops_task(
-                            ops_base,
-                            Int(entry.op_start),
-                            Int(entry.op_len),
-                            kind_vals[Int(entry.input_kind)],
-                            res_base.unsafe_offset(idx),
-                        )
+            var par_ctx = _AllNativeParCtx(
+                ops_base=ops_base.unsafe_origin_cast[ImmUntrackedOrigin](),
+                entries_base=entries_base,
+                kind_vals=kind_vals_ptr,
+                res_base=res_arr.unsafe_ptr().unsafe_origin_cast[
+                    MutUntrackedOrigin
+                ](),
+            )
+            var par_ctx_opaque = (
+                Pointer(to=par_ctx)
+                .unsafe_bitcast[NoneType]()
+                .unsafe_origin_cast[MutUntrackedOrigin]()
+            )
+            with _ConditionalGILReleased(Python()):
+                if count == 2:
+                    pool[].fork_join[2, _all_native_branch_fn](par_ctx_opaque)
+                elif count == 3:
+                    pool[].fork_join[3, _all_native_branch_fn](par_ctx_opaque)
+                elif count == 4:
+                    pool[].fork_join[4, _all_native_branch_fn](par_ctx_opaque)
+                else:
+                    pool[].parallel_for[_all_native_range_fn](
+                        count, 1, par_ctx_opaque
                     )
-                var last_entry = self._plan_entries[last]
-                res_arr[last] = _eval_native_ops(
-                    ops_base,
-                    Int(last_entry.op_start),
-                    Int(last_entry.op_len),
-                    kind_vals[Int(last_entry.input_kind)],
-                )
-                tg.wait()
+            keep(par_ctx)
+            keep(kind_vals)
+            keep(res_arr)
             keep(self)
             keep(msg)
 
@@ -4203,28 +5797,25 @@ struct TaskGroup(Movable, Writable):
 
         # Heap path for count > 16
         var res_list = List[_NativeEvalResult](unsafe_uninit_length=count)
-        var res_base = res_list.unsafe_ptr()
-        with GILReleased(Python()):
-            var tg = TG()
-            for idx in range(last):
-                var entry = self._plan_entries[idx]
-                tg.create_task(
-                    _run_native_ops_task(
-                        ops_base,
-                        Int(entry.op_start),
-                        Int(entry.op_len),
-                        kind_vals[Int(entry.input_kind)],
-                        res_base.unsafe_offset(idx),
-                    )
-                )
-            var last_entry = self._plan_entries[last]
-            res_base[unsafe_offset=last] = _eval_native_ops(
-                ops_base,
-                Int(last_entry.op_start),
-                Int(last_entry.op_len),
-                kind_vals[Int(last_entry.input_kind)],
+        var par_ctx = _AllNativeParCtx(
+            ops_base=ops_base.unsafe_origin_cast[ImmUntrackedOrigin](),
+            entries_base=entries_base,
+            kind_vals=kind_vals_ptr,
+            res_base=res_list.unsafe_ptr().unsafe_origin_cast[
+                MutUntrackedOrigin
+            ](),
+        )
+        var par_ctx_opaque = (
+            Pointer(to=par_ctx)
+            .unsafe_bitcast[NoneType]()
+            .unsafe_origin_cast[MutUntrackedOrigin]()
+        )
+        with _ConditionalGILReleased(Python()):
+            pool[].parallel_for[_all_native_range_fn](
+                count, 1, par_ctx_opaque
             )
-            tg.wait()
+        keep(par_ctx)
+        keep(kind_vals)
         keep(self)
         keep(msg)
         keep(res_list)
@@ -4305,60 +5896,75 @@ struct TaskGroup(Movable, Writable):
             else:
                 has_spawned[idx] = True
 
-        var tg = TG()
-        var msg_ptr = Pointer(to=msg)
+        var par_ctx = _GeneralParCtx(
+            ops_base=ops_base.unsafe_origin_cast[ImmUntrackedOrigin](),
+            entries_base=self._plan_entries.unsafe_ptr()
+            .as_imm()
+            .unsafe_origin_cast[ImmUntrackedOrigin](),
+            objects_base=self.objects.unsafe_ptr()
+            .as_imm()
+            .unsafe_origin_cast[ImmUntrackedOrigin](),
+            msg_ptr=Pointer(to=msg).as_imm().unsafe_origin_cast[
+                ImmUntrackedOrigin
+            ](),
+            is_arrow_base=is_arrow_branch.unsafe_ptr()
+            .as_imm()
+            .unsafe_origin_cast[ImmUntrackedOrigin](),
+            has_spawned_base=has_spawned.unsafe_ptr()
+            .as_imm()
+            .unsafe_origin_cast[ImmUntrackedOrigin](),
+            native_inputs_base=native_inputs.unsafe_ptr()
+            .as_imm()
+            .unsafe_origin_cast[ImmUntrackedOrigin](),
+            native_results_base=native_results.unsafe_ptr().unsafe_origin_cast[
+                MutUntrackedOrigin
+            ](),
+            arrow_inputs_base=arrow_inputs.unsafe_ptr()
+            .as_imm()
+            .unsafe_origin_cast[ImmUntrackedOrigin](),
+            arrow_results_base=arrow_results.unsafe_ptr().unsafe_origin_cast[
+                MutUntrackedOrigin
+            ](),
+            values_base=values.unsafe_ptr().unsafe_origin_cast[
+                MutUntrackedOrigin
+            ](),
+            errors_base=errors.unsafe_ptr().unsafe_origin_cast[
+                MutUntrackedOrigin
+            ](),
+            nested_fn=_invoke_nested_group,
+            py_fn=_invoke_py_callable,
+        )
+        var par_ctx_ptr = Pointer(to=par_ctx).unsafe_origin_cast[
+            MutUntrackedOrigin
+        ]()
+        var par_ctx_opaque = par_ctx_ptr.unsafe_bitcast[NoneType]()
+        var pool = WorkStealingPool.global_pool()
 
-        for idx in range(count):
-            if not has_spawned[idx]:
-                continue
-            var entry = self._plan_entries[idx]
-            if entry.kind == _ENTRY_NATIVE_CHAIN:
-                if is_arrow_branch[idx]:
-                    var in_arr_ptr = Pointer(to=arrow_inputs[idx]).as_imm()
-                    var out_arr_ptr = Pointer(to=arrow_results[idx])
-                    tg.create_task(
-                        _run_arrow_ops_task(
-                            ops_base,
-                            Int(entry.op_start),
-                            Int(entry.op_len),
-                            in_arr_ptr,
-                            out_arr_ptr,
-                        )
-                    )
-                else:
-                    var o_ptr = Pointer(to=native_results[idx])
-                    tg.create_task(
-                        _run_native_ops_task(
-                            ops_base,
-                            Int(entry.op_start),
-                            Int(entry.op_len),
-                            native_inputs[idx],
-                            o_ptr,
-                        )
-                    )
-            elif entry.kind == _ENTRY_NESTED_GROUP:
-                var t_ptr = Pointer(to=self.objects[Int(entry.obj_idx)])
-                var out_ptr = Pointer(to=values[idx])
-                var err_ptr = Pointer(to=errors[idx])
-                tg.create_task(
-                    _run_nested_group_task(t_ptr, msg_ptr, out_ptr, err_ptr)
-                )
+        with _ConditionalGILReleased(Python()):
+            if count == 1:
+                _general_exec_one(0, par_ctx_ptr)
+            elif count == 2:
+                pool[].fork_join[2, _general_branch_fn](par_ctx_opaque)
+            elif count == 3:
+                pool[].fork_join[3, _general_branch_fn](par_ctx_opaque)
+            elif count == 4:
+                pool[].fork_join[4, _general_branch_fn](par_ctx_opaque)
             else:
-                var t_ptr = Pointer(to=self.objects[Int(entry.obj_idx)])
-                var out_ptr = Pointer(to=values[idx])
-                var err_ptr = Pointer(to=errors[idx])
-                tg.create_task(
-                    _run_py_callable_task(t_ptr, msg_ptr, out_ptr, err_ptr)
+                pool[].parallel_for[_general_range_fn](
+                    count, 1, par_ctx_opaque
                 )
 
-        with GILReleased(Python()):
-            tg.wait()
-
-        # Keep buffers referenced by untracked pointers alive across tg.wait().
+        # Keep buffers referenced by untracked pointers alive across parallel execution.
+        keep(par_ctx)
         keep(self)
+        keep(values)
+        keep(errors)
         keep(native_inputs)
+        keep(native_results)
         keep(arrow_inputs)
         keep(arrow_results)
+        keep(is_arrow_branch)
+        keep(has_spawned)
         keep(msg)
 
         # Box native outputs back to Python while holding the GIL
@@ -4424,23 +6030,9 @@ struct TaskGroup(Movable, Writable):
             return _CallResult(error=_native_status_to_error(valid_st))
 
         if _is_arrow_kind(entry.input_kind):
-            var unboxed_arr = _unbox_for_arrow(msg, entry.input_kind)
-            if case .some(exc) = unboxed_arr[1]:
-                return _CallResult(error=exc)
-            var in_buf = unboxed_arr[0].copy()
-            var arr_res: _ArrowEvalResult
-            with GILReleased(Python()):
-                arr_res = _eval_arrow_ops(
-                    ops_base,
-                    Int(entry.op_start),
-                    Int(entry.op_len),
-                    in_buf,
-                )
-            if arr_res.status != 0:
-                return _CallResult(
-                    error=_native_status_to_error(arr_res.status)
-                )
-            return _box_from_arrow(arr_res.buffer.copy())
+            return _eval_arrow_py_input(
+                ops_base, Int(entry.op_start), Int(entry.op_len), msg
+            )
 
         var unboxed = _unbox_for_native(msg, entry.input_kind)
         if case .some(exc) = unboxed[1]:
@@ -4454,7 +6046,7 @@ struct TaskGroup(Movable, Writable):
                 unboxed[0],
             )
         else:
-            with GILReleased(Python()):
+            with _ConditionalGILReleased(Python()):
                 eval_res = _eval_native_ops(
                     ops_base,
                     Int(entry.op_start),
@@ -4536,10 +6128,7 @@ struct TaskGroup(Movable, Writable):
         """
         ref cpython = Python().cpython()
         var mode_ptr = _mode._obj_ptr
-        if (
-            cpython.PyBool_Check(mode_ptr) != 0
-            or cpython.PyLong_Check(mode_ptr) == 0
-        ):
+        if _py_bool_check(mode_ptr) or not _py_long_check(mode_ptr):
             return _restore_python_exception(
                 _make_py_error(
                     "TypeError",
@@ -4582,7 +6171,7 @@ struct TaskGroup(Movable, Writable):
                 )
             )
         grp._rebuild_plan()
-        return PythonObject(alloc=grp^)
+        return _dual_alloc_mojo_obj[TaskGroup, _TYPE_ID_TASK_GROUP](grp^)
 
     @staticmethod
     def is_pure_native(
@@ -4684,10 +6273,7 @@ struct TaskGroup(Movable, Writable):
         """
         ref cpython = Python().cpython()
         var mode_ptr = _mode._obj_ptr
-        if (
-            cpython.PyBool_Check(mode_ptr) != 0
-            or cpython.PyLong_Check(mode_ptr) == 0
-        ):
+        if _py_bool_check(mode_ptr) or not _py_long_check(mode_ptr):
             return _restore_python_exception(
                 _make_py_error(
                     "TypeError",
@@ -4707,7 +6293,7 @@ struct TaskGroup(Movable, Writable):
                 )
             )
         var next_group = self_ptr[]._with_task(t, mode_val)
-        return PythonObject(alloc=next_group^)
+        return _dual_alloc_mojo_obj[TaskGroup, _TYPE_ID_TASK_GROUP](next_group^)
 
     @staticmethod
     def call(

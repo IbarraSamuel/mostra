@@ -4,6 +4,13 @@ from std.atomic import Atomic
 from std.testing import TestSuite, assert_true, assert_equal
 from std.time import monotonic, sleep
 
+from mostra._internal.work_stealing import WorkStealingPool
+from mostra.executors import (
+    BoundedExecutor,
+    SequentialExecutor,
+    TracingExecutor,
+    WorkStealingExecutor,
+)
 from mostra.pipeline.compt import F, Unit, group
 
 comptime RENDEZVOUS_TIMEOUT_NS = 2_000_000_000
@@ -132,5 +139,83 @@ def test_unit_void_comptime_pipeline() raises:
     assert_true(t1 > t0)
 
 
+def test_comptime_run_with_executors() raises:
+    comptime pipe = (
+        F[add_k[1]] & F[mul_k[2]] & F[add_k[3]] & F[mul_k[4]]
+    ) | F[sum_four]
+    comptime diamond = (
+        F[add_k[1]]
+        | ((F[mul_k[2]] & F[add_k[5]]) & F[mul_k[3]])
+        | F[sum_three]
+        | F[to_str]
+    )
+
+    var ws_exec = WorkStealingExecutor()
+    var seq_exec = SequentialExecutor()
+    var bounded_exec = BoundedExecutor(max_workers=2)
+    var bounded_one = BoundedExecutor(max_workers=1)
+
+    assert_equal(pipe.run_with(ws_exec, 5), 44)
+    assert_equal(pipe.run_with(seq_exec, 5), 44)
+    assert_equal(pipe.run_with(bounded_exec, 5), 44)
+    assert_equal(pipe.run_with(bounded_one, 5), 44)
+
+    assert_equal(diamond.run_with(ws_exec, 4), "res=35")
+    assert_equal(diamond.run_with(seq_exec, 4), "res=35")
+    assert_equal(diamond.run_with(bounded_exec, 4), "res=35")
+    assert_equal(diamond.run_with(bounded_one, 4), "res=35")
+
+    var ws_tracer = TracingExecutor[WorkStealingExecutor](
+        WorkStealingExecutor()
+    )
+    assert_equal(pipe.run_with(ws_tracer, 5), 44)
+    assert_equal(len(ws_tracer.spans), 5)
+
+    var ws_diamond_tracer = TracingExecutor[WorkStealingExecutor](
+        WorkStealingExecutor()
+    )
+    assert_equal(diamond.run_with(ws_diamond_tracer, 4), "res=35")
+    assert_equal(len(ws_diamond_tracer.spans), 6)
+
+    var seq_tracer = TracingExecutor[SequentialExecutor](SequentialExecutor())
+    assert_equal(pipe.run_with(seq_tracer, 5), 44)
+    assert_equal(len(seq_tracer.spans), 5)
+    assert_true(seq_tracer.spans[0].end_ns <= seq_tracer.spans[1].start_ns)
+
+    var bounded_tracer = TracingExecutor[BoundedExecutor](
+        BoundedExecutor(max_workers=2)
+    )
+    assert_equal(pipe.run_with(bounded_tracer, 5), 44)
+    assert_equal(len(bounded_tracer.spans), 5)
+
+    # Verify concurrent execution of comptime parallel graph on WorkStealingExecutor.
+    def timed(
+        counter: Pointer[Atomic[Int64], MutUntrackedOrigin],
+    ) -> Tuple[Int, Int]:
+        var start = monotonic()
+        _ = counter[].fetch_add(1)
+        var deadline = monotonic() + RENDEZVOUS_TIMEOUT_NS
+        while (counter[].load() < 2) and (monotonic() < deadline):
+            sleep(0.0005)
+        if counter[].load() >= 2:
+            sleep(0.001)
+        var end = monotonic()
+        return start, end
+
+    var arrived = Atomic[Int64](0)
+    var arrived_ptr = Pointer(to=arrived).unsafe_origin_cast[
+        MutUntrackedOrigin
+    ]()
+    comptime graph = F[timed] & F[timed] & F[timed]
+    var p1, p2, p3 = graph.run_with(ws_exec, arrived_ptr)
+    var overlap_12 = p1[0] < p2[1] and p2[0] < p1[1]
+    var overlap_23 = p2[0] < p3[1] and p3[0] < p2[1]
+    var overlap_13 = p1[0] < p3[1] and p3[0] < p1[1]
+    assert_true(overlap_12 or overlap_23 or overlap_13)
+
+
 def main() raises:
-    TestSuite.discover_tests[__functions_in_module()]().run()
+    try:
+        TestSuite.discover_tests[__functions_in_module()]().run()
+    finally:
+        WorkStealingPool.shutdown_global_pool()

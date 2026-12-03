@@ -1,18 +1,28 @@
-"""Tests for pluggable executors (`AsyncRTExecutor`, `SequentialExecutor`,
-`BoundedExecutor`, `TracingExecutor`) across runtime and comptime pipelines.
+"""Tests for pluggable executors (`WorkStealingExecutor`, `AsyncRTExecutor`,
+`SequentialExecutor`, `BoundedExecutor`, `TracingExecutor`) across runtime,
+comptime, and combinator pipelines.
 """
 
 from std.atomic import Atomic
-from std.testing import TestSuite, assert_equal, assert_true
+from std.benchmark import keep
+from std.testing import TestSuite, assert_equal, assert_false, assert_true
 from std.time import monotonic, sleep
 
+from mostra._internal.work_stealing import WorkStealingPool
 from mostra.executors import (
     AsyncRTExecutor,
     BoundedExecutor,
     SequentialExecutor,
     TracingExecutor,
+    WorkStealingExecutor,
 )
 from mostra.pipeline import ComposableStage, Fn, owned, run_with
+from mostra.pipeline.combinators import (
+    OutputSink,
+    map_stage,
+    stream_map,
+    stream_map_with,
+)
 from mostra.pipeline.compt import F
 
 comptime RENDEZVOUS_TIMEOUT_NS = 2_000_000_000
@@ -216,5 +226,137 @@ def test_executor_accesses_refinements() raises:
     assert_equal(len(tracer.spans), 3)
 
 
+struct _CollectSink(OutputSink):
+    comptime Item = Int
+    var items: List[Int]
+
+    def __init__(out self):
+        self.items = List[Int]()
+
+    def on_item(mut self, var item: Int):
+        self.items.append(item)
+
+
+def test_work_stealing_executor_pipelines_and_pools() raises:
+    assert_true(WorkStealingExecutor.IS_PARALLEL)
+    assert_false(WorkStealingExecutor.IS_TRACING)
+    assert_false(WorkStealingExecutor.IS_BOUNDED)
+    assert_true(WorkStealingExecutor.SUPPORTS_CANCELLATION)
+
+    var ws = WorkStealingExecutor()
+    assert_equal(ws.concurrency_limit(), 0)
+    assert_false(ws.is_tracing())
+
+    var f1 = Fn(_add_one)
+    var f2 = Fn(_double)
+    var f3 = Fn(_triple)
+    var f4 = Fn(_quad)
+    var merge = Fn(_sum4)
+
+    var pipe = (f1 & f2 & f3 & f4) | merge
+    assert_equal(pipe.run_with(ws, 3), 31)
+
+    var owned_pipe = (
+        owned(Fn(_add_one))
+        & Fn(_double)
+        & Fn(_triple)
+        & Fn(_quad)
+    ) | Fn(_sum4)
+    assert_equal(owned_pipe.run_with(ws, 2), 21)
+
+    comptime ct_pipe = (
+        F[_add_one] & F[_double] & F[_triple] & F[_quad]
+    ) | F[_sum4]
+    assert_equal(ct_pipe.run_with(ws, 3), 31)
+
+    # Explicit scoped WorkStealingPool(2)
+    var scoped_pool = WorkStealingPool(2)
+    var ws_scoped = WorkStealingExecutor(
+        Pointer(to=scoped_pool).unsafe_origin_cast[MutUntrackedOrigin]()
+    )
+    assert_equal(pipe.run_with(ws_scoped, 3), 31)
+    keep(scoped_pool)
+
+    # Parallel overlap via TracingExecutor[WorkStealingExecutor]
+    var arrived = Atomic[Int64](0)
+    var arrived_ptr = Pointer(to=arrived).unsafe_origin_cast[
+        MutUntrackedOrigin
+    ]()
+    var s1 = RendezvousInc(arrived_ptr, 2)
+    var s2 = RendezvousDouble(arrived_ptr, 2)
+    var par = s1 & s2
+    var ws_tracer = TracingExecutor[WorkStealingExecutor](
+        WorkStealingExecutor()
+    )
+    var res = par.run_with(ws_tracer, 5)
+    keep(arrived)
+    assert_equal(res[0], 6)
+    assert_equal(res[1], 10)
+    assert_equal(len(ws_tracer.spans), 2)
+    assert_true(ws_tracer.spans[0].end_ns > ws_tracer.spans[1].start_ns)
+    assert_true(ws_tracer.spans[1].end_ns > ws_tracer.spans[0].start_ns)
+
+
+def test_map_grain_size_and_stream_map_executors() raises:
+    var inc = Fn(_add_one)
+    var m_grained = map_stage(inc, grain_size=3)
+    var m_bounded = map_stage(inc, max_concurrency=2, grain_size=2)
+    assert_equal(m_grained.grain_size, 3)
+    assert_equal(m_bounded.grain_size, 2)
+    assert_equal(m_bounded.max_concurrency, 2)
+
+    var items = List[Int]()
+    for i in range(25):
+        items.append(i)
+
+    var out_default = m_grained(items)
+    var out_bounded = m_bounded(items)
+    assert_equal(len(out_default), 25)
+    assert_equal(len(out_bounded), 25)
+    for i in range(25):
+        assert_equal(out_default[i], i + 1)
+        assert_equal(out_bounded[i], i + 1)
+
+    var ws = WorkStealingExecutor()
+    var b_exec = BoundedExecutor(2)
+    var seq = SequentialExecutor()
+    var ws_tracer = TracingExecutor[WorkStealingExecutor](
+        WorkStealingExecutor()
+    )
+
+    var out_ws = m_grained.run_with(ws, items)
+    var out_b = m_grained.run_with(b_exec, items)
+    var out_seq = m_grained.run_with(seq, items)
+    var out_tr = m_bounded.run_with(ws_tracer, items)
+    assert_equal(len(ws_tracer.spans), 1)
+    for i in range(25):
+        assert_equal(out_ws[i], i + 1)
+        assert_equal(out_b[i], i + 1)
+        assert_equal(out_seq[i], i + 1)
+        assert_equal(out_tr[i], i + 1)
+
+    var sink_default = _CollectSink()
+    stream_map(inc, items, max_in_flight=4, sink=sink_default)
+    var sink_ws = _CollectSink()
+    stream_map_with(ws, inc, items, max_in_flight=4, sink=sink_ws)
+    var sink_b = _CollectSink()
+    stream_map_with(b_exec, inc, items, max_in_flight=4, sink=sink_b)
+    var sink_seq = _CollectSink()
+    stream_map_with(seq, inc, items, max_in_flight=4, sink=sink_seq)
+
+    assert_equal(len(sink_default.items), 25)
+    assert_equal(len(sink_ws.items), 25)
+    assert_equal(len(sink_b.items), 25)
+    assert_equal(len(sink_seq.items), 25)
+    for i in range(25):
+        assert_equal(sink_default.items[i], i + 1)
+        assert_equal(sink_ws.items[i], i + 1)
+        assert_equal(sink_b.items[i], i + 1)
+        assert_equal(sink_seq.items[i], i + 1)
+
+
 def main() raises:
-    TestSuite.discover_tests[__functions_in_module()]().run()
+    try:
+        TestSuite.discover_tests[__functions_in_module()]().run()
+    finally:
+        WorkStealingPool.shutdown_global_pool()

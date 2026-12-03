@@ -1516,8 +1516,7 @@ def test_arrow_parallel_hybrid_batch_and_executors() -> None:
         for x in [1.0, 2.0, 3.0, 4.0]
     ]
     expected_c = [
-        (0.5 * x + 4.0) ** 2 + (0.5 * x + 4.0) + 2.0
-        for x in [1.0, 2.0, 3.0, 4.0]
+        (0.5 * x + 4.0) ** 2 + (0.5 * x + 4.0) + 2.0 for x in [1.0, 2.0, 3.0, 4.0]
     ]
     assert merged_vals == [
         a + b for a, b in zip(expected_chain, expected_c, strict=True)

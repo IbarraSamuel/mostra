@@ -1,10 +1,18 @@
 """Tests for Mostra v2 stateful mutable pipelines (`mostra.stateful`)."""
 
 from std.atomic import Atomic
+from std.benchmark import keep
 from std.testing import TestSuite, assert_true, assert_equal
 from std.time import monotonic, sleep
 
 from mostra import stateful
+from mostra._internal.work_stealing import WorkStealingPool
+from mostra.executors import (
+    BoundedExecutor,
+    SequentialExecutor,
+    TracingExecutor,
+    WorkStealingExecutor,
+)
 
 comptime RENDEZVOUS_TIMEOUT_NS = 2_000_000_000
 
@@ -133,5 +141,96 @@ def test_stateful_nested_diamond_with_owned_and_borrowed() raises:
     assert_equal(finalize.count, 120)
 
 
+def test_stateful_parallel_run_with_executors() raises:
+    # 1. Sequential and single-worker bounded pipelines (no rendezvous barrier)
+    var seq_init = TimedMutStage(0, 1)
+    var seq_b1 = TimedMutStage(0, 10)
+    var seq_b2 = TimedMutStage(0, 20)
+    var seq_b3 = TimedMutStage(0, 30)
+    var seq_fin = TimedMutStage(0, 100)
+    var seq_par = seq_b1 & seq_b2 & seq_b3
+    var seq_graph = seq_init | (seq_par^) | seq_fin
+
+    var seq = SequentialExecutor()
+    seq_graph.run_with(seq)
+    assert_equal(seq_init.count, 1)
+    assert_equal(seq_b1.count, 10)
+    assert_equal(seq_b2.count, 20)
+    assert_equal(seq_b3.count, 30)
+    assert_equal(seq_fin.count, 100)
+    assert_true(seq_init.end <= seq_b1.start)
+    assert_true(seq_b1.end <= seq_b2.start)
+    assert_true(seq_b2.end <= seq_b3.start)
+    assert_true(seq_b3.end <= seq_fin.start)
+
+    var b_one = BoundedExecutor(1)
+    seq_graph.run_with(b_one)
+    assert_equal(seq_init.count, 2)
+    assert_equal(seq_b1.count, 20)
+    assert_equal(seq_b2.count, 40)
+    assert_equal(seq_b3.count, 60)
+    assert_equal(seq_fin.count, 200)
+    assert_true(seq_b1.end <= seq_b2.start)
+    assert_true(seq_b2.end <= seq_b3.start)
+
+    var seq_tracer = TracingExecutor[SequentialExecutor](SequentialExecutor())
+    seq_graph.run_with(seq_tracer)
+    assert_equal(seq_init.count, 3)
+    assert_equal(seq_fin.count, 300)
+    assert_equal(len(seq_tracer.spans), 5)
+    for i in range(4):
+        assert_true(
+            seq_tracer.spans[i].end_ns <= seq_tracer.spans[i + 1].start_ns
+        )
+
+    # 2. Parallel executors (BoundedExecutor(2), WorkStealingExecutor, TracingExecutor)
+    var arrived = Atomic[Int64](0)
+    var arrived_ptr = Pointer(to=arrived).unsafe_origin_cast[
+        MutUntrackedOrigin
+    ]()
+    var init = TimedMutStage(0, 1)
+    var b1 = TimedMutStage(0, 10, arrived_ptr, 2)
+    var b2 = TimedMutStage(0, 20, arrived_ptr, 2)
+    var b3 = TimedMutStage(0, 30)
+    var finalize = TimedMutStage(0, 100)
+    var par = b1 & b2 & b3
+    var graph = init | (par^) | finalize
+
+    var b_two = BoundedExecutor(2)
+    arrived.store(0)
+    graph.run_with(b_two)
+    assert_equal(init.count, 1)
+    assert_equal(b1.count, 10)
+    assert_equal(b2.count, 20)
+    assert_equal(b3.count, 30)
+    assert_equal(finalize.count, 100)
+
+    var ws = WorkStealingExecutor()
+    arrived.store(0)
+    graph.run_with(ws)
+    assert_equal(init.count, 2)
+    assert_equal(b1.count, 20)
+    assert_equal(b2.count, 40)
+    assert_equal(b3.count, 60)
+    assert_equal(finalize.count, 200)
+    assert_true(b1.start < b2.end)
+    assert_true(b2.start < b1.end)
+
+    var ws_tracer = TracingExecutor[WorkStealingExecutor](
+        WorkStealingExecutor()
+    )
+    arrived.store(0)
+    graph.run_with(ws_tracer)
+    assert_equal(init.count, 3)
+    assert_equal(b3.count, 90)
+    assert_equal(finalize.count, 300)
+    assert_equal(len(ws_tracer.spans), 5)
+    assert_true(ws_tracer.total_duration_ns() >= 0)
+    keep(arrived)
+
+
 def main() raises:
-    TestSuite.discover_tests[__functions_in_module()]().run()
+    try:
+        TestSuite.discover_tests[__functions_in_module()]().run()
+    finally:
+        WorkStealingPool.shutdown_global_pool()

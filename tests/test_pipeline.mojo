@@ -5,6 +5,13 @@ from std.testing import TestSuite, assert_true, assert_equal
 from std.time import monotonic, sleep
 
 from mostra import pipeline
+from mostra._internal.work_stealing import WorkStealingPool
+from mostra.executors import (
+    BoundedExecutor,
+    SequentialExecutor,
+    TracingExecutor,
+    WorkStealingExecutor,
+)
 
 comptime RENDEZVOUS_TIMEOUT_NS = 2_000_000_000
 
@@ -227,5 +234,99 @@ def test_owned_factory_pipeline() raises:
     assert_equal(grouped(5), 44)
 
 
+def test_borrowed_pipeline_run_with_executors() raises:
+    var a = AddOffset(1)
+    var b = ScaleBy[2]()
+    var c = AddOffset(3)
+    var d = ScaleBy[4]()
+    var merge = pipeline.Fn(sum_four)
+    var pipe = (a & b & c & d) | merge
+
+    # Input 5 -> (6, 10, 8, 20) -> 44
+    var ws_exec = WorkStealingExecutor()
+    var seq_exec = SequentialExecutor()
+    var bounded_exec = BoundedExecutor(max_workers=2)
+    var bounded_one = BoundedExecutor(max_workers=1)
+
+    assert_equal(pipe.run_with(ws_exec, 5), 44)
+    assert_equal(pipeline.run_with(seq_exec, pipe, 5), 44)
+    assert_equal(pipe.run_with(bounded_exec, 5), 44)
+    assert_equal(pipe.run_with(bounded_one, 5), 44)
+
+    var ws_tracer = TracingExecutor[WorkStealingExecutor](
+        WorkStealingExecutor()
+    )
+    assert_equal(pipe.run_with(ws_tracer, 5), 44)
+    assert_equal(len(ws_tracer.spans), 5)
+
+    var seq_tracer = TracingExecutor[SequentialExecutor](SequentialExecutor())
+    assert_equal(pipe.run_with(seq_tracer, 5), 44)
+    assert_equal(len(seq_tracer.spans), 5)
+    assert_true(seq_tracer.spans[0].end_ns <= seq_tracer.spans[1].start_ns)
+
+    var bounded_tracer = TracingExecutor[BoundedExecutor](
+        BoundedExecutor(max_workers=2)
+    )
+    assert_equal(pipe.run_with(bounded_tracer, 5), 44)
+    assert_equal(len(bounded_tracer.spans), 5)
+
+    # Verify true concurrent execution with WorkStealingExecutor & TracingExecutor.
+    var s1, e1 = (0, 0)
+    var s2, e2 = (0, 0)
+    var s3, e3 = (0, 0)
+    var arrived = Atomic[Int64](0)
+    var arrived_ptr = Pointer(to=arrived).unsafe_origin_cast[
+        MutUntrackedOrigin
+    ]()
+    var p1 = TimedStage(s1, e1, arrived_ptr, 2)
+    var p2 = TimedStage(s2, e2, arrived_ptr, 2)
+    var p3 = TimedStage(s3, e3, arrived_ptr, 2)
+    var rendezvous_graph = p1 & p2 & p3
+
+    var r_tracer = TracingExecutor[WorkStealingExecutor](
+        WorkStealingExecutor()
+    )
+    _ = rendezvous_graph.run_with(r_tracer, 0)
+    assert_equal(len(r_tracer.spans), 3)
+    var overlap_12 = s1 < e2 and s2 < e1
+    var overlap_23 = s2 < e3 and s3 < e2
+    var overlap_13 = s1 < e3 and s3 < e1
+    assert_true(overlap_12 or overlap_23 or overlap_13)
+
+
+def test_owned_pipeline_run_with_executors() raises:
+    var p = _make_owned_factory_pipeline(10)
+
+    var ws_exec = WorkStealingExecutor()
+    var seq_exec = SequentialExecutor()
+    var bounded_exec = BoundedExecutor(max_workers=2)
+    var bounded_one = BoundedExecutor(max_workers=1)
+
+    # x=3 -> +1=4 -> (8, 16, 14) -> 38; x=2 -> +1=3 -> (6, 9, 13) -> 28
+    assert_equal(p.run_with(ws_exec, 3), 38)
+    assert_equal(p.run_with(seq_exec, 2), 28)
+    assert_equal(p.run_with(bounded_exec, 3), 38)
+    assert_equal(p.run_with(bounded_one, 2), 28)
+
+    var ws_tracer = TracingExecutor[WorkStealingExecutor](
+        WorkStealingExecutor()
+    )
+    assert_equal(p.run_with(ws_tracer, 3), 38)
+    assert_equal(len(ws_tracer.spans), 5)
+
+    var seq_tracer = TracingExecutor[SequentialExecutor](SequentialExecutor())
+    assert_equal(p.run_with(seq_tracer, 2), 28)
+    assert_equal(len(seq_tracer.spans), 5)
+
+    var bounded_tracer = TracingExecutor[BoundedExecutor](
+        BoundedExecutor(max_workers=2)
+    )
+    assert_equal(p.run_with(bounded_tracer, 3), 38)
+    assert_equal(len(bounded_tracer.spans), 5)
+
+
 def main() raises:
-    TestSuite.discover_tests[__functions_in_module()]().run()
+    try:
+        TestSuite.discover_tests[__functions_in_module()]().run()
+    finally:
+        WorkStealingPool.shutdown_global_pool()

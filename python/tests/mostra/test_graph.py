@@ -1,6 +1,7 @@
-from dataclasses import dataclass
 import threading
+from dataclasses import dataclass
 from time import monotonic_ns, sleep
+from typing import Protocol
 
 import pytest
 from mostra.graph import Combinable, group, task
@@ -33,11 +34,22 @@ class _Rendezvous:
         return met
 
 
-def _any_overlap(*tasks: object) -> bool:
-    """Return True if at least one pair of timed tasks overlapped in monotonic time."""
+class _TimedTask(Protocol):
+    start: int
+    end: int
+
+
+def _any_overlap(*tasks: _TimedTask) -> bool:
+    """Return True if at least one pair of timed tasks overlapped in monotonic time.
+
+    Returns
+    -------
+    bool
+        True if any two timed tasks overlapped in execution time.
+    """
     for i, a in enumerate(tasks):
         for b in tasks[i + 1 :]:
-            if a.end > b.start and b.end > a.start:  # type: ignore[attr-defined]
+            if a.end > b.start and b.end > a.start:
                 return True
     return False
 
@@ -290,7 +302,7 @@ def combine_summary(parts: tuple[str, int]) -> str:
     return f"{tag}|scaled={scaled}"
 
 
-def test_complex_diamond_of_diamonds():
+def test_complex_diamond_of_diamonds():  # ruff: ignore[too-many-locals]
     """Verify an asymmetric diamond-of-diamonds Python/Mojo pipeline.
 
       ```text

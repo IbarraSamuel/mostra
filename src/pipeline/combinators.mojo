@@ -4,22 +4,21 @@ Provides composable building blocks that plug directly into `|` and `&`:
 
 - `Id` / `identity`: Pass-through identity stage (`T -> T`).
 - `Select` / `select`: Extract element `Idx` from a `Tuple` (`Tuple[*Ts] -> Ts[Idx]`).
-- `Spread2` / `Spread3` / `Spread4` / `spread`: Unpack a `Tuple` into multi-argument functions.
-- `Zip2` / `Zip3` / `zip_stages`: Parallel product (`(I1, I2, ...) -> (O1, O2, ...)`).
+- `Spread` / `spread`: Unpack a `Tuple` into multi-argument functions.
+- `Zip` / `zip_stages`: Parallel product (`(I1, I2, ...) -> (O1, O2, ...)`).
 - `Map` / `map_stage`: Dynamic parallel map over `List[I] -> List[O]`.
 - `Branch` / `branch`: Predicate-driven conditional routing (`on_true` vs `on_false`).
 """
 
-from std.atomic import Atomic
 from std.benchmark import keep
 from std.builtin.rebind import downcast
+from std.builtin.variadics import _create_dynamic_pack
 from std.reflection import reflect
-from std.sys.info import num_logical_cores
 from std.time import perf_counter_ns
 
-from .._internal.runtime import TaskGroup, uninitialized_storage
-from ..executors import Executor
-from . import ComposableStage, Stage
+from .._internal.runtime import uninitialized_storage
+from ..executors import BoundedExecutor, DefaultExecutor, Executor
+from . import ComposableStage, Stage, StageToOut, StageToPtr
 
 comptime _CopyMovStageVal = Copyable & Deinitable
 
@@ -122,183 +121,68 @@ def select[Idx: Int, *Ts: _CopyMovStageVal]() -> Select[
 
 
 @fieldwise_init("implicit")
-struct Spread2[
-    A: Movable & Deinitable,
-    B: Movable & Deinitable,
+struct Spread[
     Out: Movable & Deinitable,
+    *ArgTypes: Movable & Deinitable,
 ](ComposableStage, Copyable, Movable):
-    """Unpack a 2-tuple into a two-argument function.
+    """Unpack a `Tuple[*ArgTypes]` into a multi-argument function.
 
     Parameters:
-        A: First tuple element type.
-        B: Second tuple element type.
         Out: Output type.
+        ArgTypes: Argument types unpacked from the input tuple.
     """
 
-    comptime I = Tuple[Self.A, Self.B]
-    """2-tuple input type."""
+    comptime I = Tuple[*Self.ArgTypes]
+    """Tuple input type unpacked into positional arguments."""
     comptime O = Self.Out
     """Output type."""
 
-    var func: def(Self.A, Self.B) thin -> Self.Out
-    """Wrapped two-argument function."""
+    var func: def(*args: *Self.ArgTypes) thin -> Self.Out
+    """Wrapped multi-argument function pointer."""
 
-    @always_inline
+    @inline(.always)
     def __call__(self, arg: Self.I) -> Self.O:
-        """Call `self.func(arg[0], arg[1])`.
+        """Unpack `arg` and invoke `self.func(*args)`.
 
         Args:
-            arg: 2-tuple input.
+            arg: Input tuple matching `Self.ArgTypes`.
 
         Returns:
-            Result of `self.func`.
+            Result of calling `self.func` with the unpacked tuple elements.
         """
-        return self.func(arg[0], arg[1])
 
+        def get_ptr[
+            idx: Int
+        ]() {imm} -> Pointer[Self.ArgTypes[idx], MutUnsafeAnyOrigin]:
+            return (
+                Pointer(to=arg[idx])
+                .unsafe_mut_cast[True]()
+                .unsafe_origin_cast[MutUnsafeAnyOrigin]()
+            )
 
-@fieldwise_init("implicit")
-struct Spread3[
-    A: Movable & Deinitable,
-    B: Movable & Deinitable,
-    C: Movable & Deinitable,
-    Out: Movable & Deinitable,
-](ComposableStage, Copyable, Movable):
-    """Unpack a 3-tuple into a three-argument function.
-
-    Parameters:
-        A: First tuple element type.
-        B: Second tuple element type.
-        C: Third tuple element type.
-        Out: Output type.
-    """
-
-    comptime I = Tuple[Self.A, Self.B, Self.C]
-    """3-tuple input type."""
-    comptime O = Self.Out
-    """Output type."""
-
-    var func: def(Self.A, Self.B, Self.C) thin -> Self.Out
-    """Wrapped three-argument function."""
-
-    @always_inline
-    def __call__(self, arg: Self.I) -> Self.O:
-        """Call `self.func(arg[0], arg[1], arg[2])`.
-
-        Args:
-            arg: 3-tuple input.
-
-        Returns:
-            Result of `self.func`.
-        """
-        return self.func(arg[0], arg[1], arg[2])
-
-
-@fieldwise_init("implicit")
-struct Spread4[
-    A: Movable & Deinitable,
-    B: Movable & Deinitable,
-    C: Movable & Deinitable,
-    D: Movable & Deinitable,
-    Out: Movable & Deinitable,
-](ComposableStage, Copyable, Movable):
-    """Unpack a 4-tuple into a four-argument function.
-
-    Parameters:
-        A: First tuple element type.
-        B: Second tuple element type.
-        C: Third tuple element type.
-        D: Fourth tuple element type.
-        Out: Output type.
-    """
-
-    comptime I = Tuple[Self.A, Self.B, Self.C, Self.D]
-    """4-tuple input type."""
-    comptime O = Self.Out
-    """Output type."""
-
-    var func: def(Self.A, Self.B, Self.C, Self.D) thin -> Self.Out
-    """Wrapped four-argument function."""
-
-    @always_inline
-    def __call__(self, arg: Self.I) -> Self.O:
-        """Call `self.func(arg[0], arg[1], arg[2], arg[3])`.
-
-        Args:
-            arg: 4-tuple input.
-
-        Returns:
-            Result of `self.func`.
-        """
-        return self.func(arg[0], arg[1], arg[2], arg[3])
+        var pack = _create_dynamic_pack[Self.ArgTypes](get_ptr)
+        var res = self.func(*pack)
+        keep(arg)
+        return res^
 
 
 def spread[
-    A: Movable & Deinitable,
-    B: Movable & Deinitable,
     Out: Movable & Deinitable,
-](func: def(A, B) thin -> Out) -> Spread2[A, B, Out]:
-    """Lift a 2-argument function into a `ComposableStage` taking `Tuple[A, B]`.
+    *ArgTypes: Movable & Deinitable,
+](func: def(*args: *ArgTypes) thin -> Out) -> Spread[Out, *ArgTypes]:
+    """Lift a multi-argument function into a `ComposableStage` taking a `Tuple`.
 
     Parameters:
-        A: First argument type.
-        B: Second argument type.
         Out: Return type.
+        ArgTypes: Argument types accepted by `func`.
 
     Args:
-        func: Two-argument function pointer.
+        func: Multi-argument thin function pointer.
 
     Returns:
-        A `Spread2` stage unpacking `Tuple[A, B]`.
+        A `Spread` stage unpacking `Tuple[*ArgTypes]` into `func`.
     """
-    return Spread2(func)
-
-
-def spread[
-    A: Movable & Deinitable,
-    B: Movable & Deinitable,
-    C: Movable & Deinitable,
-    Out: Movable & Deinitable,
-](func: def(A, B, C) thin -> Out) -> Spread3[A, B, C, Out]:
-    """Lift a 3-argument function into a `ComposableStage` taking `Tuple[A, B, C]`.
-
-    Parameters:
-        A: First argument type.
-        B: Second argument type.
-        C: Third argument type.
-        Out: Return type.
-
-    Args:
-        func: Three-argument function pointer.
-
-    Returns:
-        A `Spread3` stage unpacking `Tuple[A, B, C]`.
-    """
-    return Spread3(func)
-
-
-def spread[
-    A: Movable & Deinitable,
-    B: Movable & Deinitable,
-    C: Movable & Deinitable,
-    D: Movable & Deinitable,
-    Out: Movable & Deinitable,
-](func: def(A, B, C, D) thin -> Out) -> Spread4[A, B, C, D, Out]:
-    """Lift a 4-argument function into a `ComposableStage` taking `Tuple[A, B, C, D]`.
-
-    Parameters:
-        A: First argument type.
-        B: Second argument type.
-        C: Third argument type.
-        D: Fourth argument type.
-        Out: Return type.
-
-    Args:
-        func: Four-argument function pointer.
-
-    Returns:
-        A `Spread4` stage unpacking `Tuple[A, B, C, D]`.
-    """
-    return Spread4(func)
+    return Spread(func)
 
 
 # ===----------------------------------------------------------------------=== #
@@ -306,105 +190,137 @@ def spread[
 # ===----------------------------------------------------------------------=== #
 
 
-@always_inline
-__async def _run_zip_branch[
-    S: Stage,
-    InT: AnyType,
-    s_orig: ImmOrigin,
+comptime _StageInIsMovableDeinit[s: Stage] = conforms_to(
+    s.I, Movable
+) and conforms_to(s.I, Deinitable)
+
+comptime _AllStageInputsMovableDeinit[
+    elems: TypeList[Trait=Stage, _]
+] = elems.all[_StageInIsMovableDeinit]()
+
+comptime _StageIn[t: Stage]: Movable & Deinitable = downcast[
+    t.I, Movable & Deinitable
+]
+
+
+@fieldwise_init
+struct _ZipForkCtx[
+    TasksType: AnyType,
+    InType: AnyType,
+    OutType: AnyType,
+    tasks_orig: ImmOrigin,
     in_orig: ImmOrigin,
     out_orig: MutOrigin,
-](
-    stage_ptr: Pointer[S, s_orig],
-    in_ptr: Pointer[InT, in_orig],
-    out_ptr: Pointer[S.O, out_orig],
+    starts_orig: MutOrigin,
+    ends_orig: MutOrigin,
+](TrivialRegisterPassable):
+    var tasks_ptr: Pointer[Self.TasksType, Self.tasks_orig]
+    var in_ptr: Pointer[Self.InType, Self.in_orig]
+    var out_ptr: Pointer[Self.OutType, Self.out_orig]
+    var starts_ptr: Pointer[Int, Self.starts_orig]
+    var ends_ptr: Pointer[Int, Self.ends_orig]
+
+
+struct Zip[origin: ImmOrigin, //, *stages: Stage](ComposableStage) where (
+    stages.length >= 2 and _AllStageInputsMovableDeinit[stages]
 ):
-    out_ptr.unsafe_write(stage_ptr[](rebind[S.I](in_ptr[])))
+    """Parallel product executing `stages[i](arg[i])` concurrently for all `i`.
 
-
-@always_inline
-__async def _run_zip_branch_traced[
-    S: Stage,
-    InT: AnyType,
-    s_orig: ImmOrigin,
-    in_orig: ImmOrigin,
-    out_orig: MutOrigin,
-    s_t_orig: MutOrigin,
-    e_t_orig: MutOrigin,
-](
-    stage_ptr: Pointer[S, s_orig],
-    in_ptr: Pointer[InT, in_orig],
-    out_ptr: Pointer[S.O, out_orig],
-    start_ptr: Pointer[Int, s_t_orig],
-    end_ptr: Pointer[Int, e_t_orig],
-):
-    start_ptr[] = perf_counter_ns()
-    out_ptr.unsafe_write(stage_ptr[](rebind[S.I](in_ptr[])))
-    end_ptr[] = perf_counter_ns()
-
-
-struct Zip2[
-    O1: ImmOrigin,
-    O2: ImmOrigin,
-    //,
-    S1: Stage,
-    S2: Stage,
-](ComposableStage) where (
-    conforms_to(S1.I, Movable)
-    and conforms_to(S1.I, Deinitable)
-    and conforms_to(S2.I, Movable)
-    and conforms_to(S2.I, Deinitable)
-):
-    """Parallel product executing `s1(inp[0])` and `s2(inp[1])` concurrently.
+    Supports arbitrary arity `K >= 2` and non-copyable `Movable & Deinitable`
+    input/output types via placement initialization and `Executor.fork_join`.
 
     Parameters:
-        O1: Origin of `s1`.
-        O2: Origin of `s2`.
-        S1: First stage type.
-        S2: Second stage type.
+        origin: Combined origin of all referenced stages.
+        stages: Branch stages applied element-wise to the input tuple.
     """
 
-    comptime _I1 = downcast[Self.S1.I, Movable & Deinitable]
-    comptime _I2 = downcast[Self.S2.I, Movable & Deinitable]
-    comptime I = Tuple[Self._I1, Self._I2]
-    """2-tuple input `(S1.I, S2.I)`."""
-    comptime O = Tuple[Self.S1.O, Self.S2.O]
-    """2-tuple output `(S1.O, S2.O)`."""
+    comptime InElems = Self.stages.map[_StageIn]()
+    """Input types of all branches."""
+    comptime ResElems = Self.stages.map[StageToOut]()
+    """Result types of all branches."""
+    comptime PtrElems = Self.stages.map[StageToPtr[Self.origin, _]]()
+    """Pointer types to all branch stages."""
+    comptime I = Tuple[*Self.InElems]
+    """Tuple input `(stages[0].I, ..., stages[K-1].I)`."""
+    comptime O = Tuple[*Self.ResElems]
+    """Tuple output `(stages[0].O, ..., stages[K-1].O)`."""
+    comptime Tasks = Tuple[*Self.PtrElems]
+    """Tuple storing pointers to all branch stages."""
 
-    var s1: Pointer[Self.S1, Self.O1]
-    """Pointer to the first stage."""
-    var s2: Pointer[Self.S2, Self.O2]
-    """Pointer to the second stage."""
+    var tasks: Self.Tasks
+    """Pointers to all zipped stages."""
 
     def __init__(
-        out self, ref[Self.O1] s1: Self.S1, ref[Self.O2] s2: Self.S2
+        out self: Zip[origin=callables.origin, *Self.stages],
+        *callables: *Self.stages,
+    ) where (
+        Self.stages.length >= 2 and _AllStageInputsMovableDeinit[Self.stages]
     ):
-        """Initialize with references to two stages.
+        """Initialize from variadic stage references.
 
         Args:
-            s1: First stage applied to `arg[0]`.
-            s2: Second stage applied to `arg[1]`.
+            callables: Variadic references to stages applied to each tuple slot.
         """
-        self.s1 = Pointer(to=s1)
-        self.s2 = Pointer(to=s2)
+        self.tasks = uninitialized_storage[type_of(self.tasks)]()
+        comptime for i in range(Self.stages.length):
+            comptime ti = type_of(self.tasks[i])
+            Pointer(to=self.tasks[i]).unsafe_write(
+                rebind_var[ti](Pointer(to=callables[i]))
+            )
+
+    @staticmethod
+    def _branch_trampoline[
+        tasks_orig: ImmOrigin,
+        in_orig: ImmOrigin,
+        out_orig: MutOrigin,
+        starts_orig: MutOrigin,
+        ends_orig: MutOrigin,
+        tracing: Bool,
+    ](idx: Int, raw_ctx: OpaquePointer[MutUntrackedOrigin]):
+        var cptr = raw_ctx.unsafe_bitcast[
+            _ZipForkCtx[
+                Self.Tasks,
+                Self.I,
+                Self.O,
+                tasks_orig,
+                in_orig,
+                out_orig,
+                starts_orig,
+                ends_orig,
+            ]
+        ]()
+        comptime N = Self.stages.length
+        comptime for i in range(N):
+            if idx == i:
+                comptime to = downcast[Self.O.Ts[i], Movable]
+                ref task_i = rebind[
+                    Pointer[Self.stages[i], origin=Self.origin]
+                ](cptr[].tasks_ptr[][i])
+                ref in_val = rebind[Self.stages[i].I](cptr[].in_ptr[][i])
+                var out_elem_ptr = Pointer(to=cptr[].out_ptr[][i])
+                comptime if tracing:
+                    cptr[].starts_ptr.unsafe_offset(i)[] = perf_counter_ns()
+                    out_elem_ptr.unsafe_bitcast[to]().unsafe_write(
+                        rebind_var[to](task_i[](in_val))
+                    )
+                    cptr[].ends_ptr.unsafe_offset(i)[] = perf_counter_ns()
+                else:
+                    out_elem_ptr.unsafe_bitcast[to]().unsafe_write(
+                        rebind_var[to](task_i[](in_val))
+                    )
+                return
 
     def __call__(self, arg: Self.I) -> Self.O:
-        """Execute both stages concurrently on their respective tuple elements.
+        """Execute all stages concurrently on their respective tuple elements.
 
         Args:
-            arg: 2-tuple `(in1, in2)`.
+            arg: Input tuple `(in0, in1, ...)`.
 
         Returns:
-            2-tuple `(s1(in1), s2(in2))`.
+            Output tuple `(stages[0](in0), stages[1](in1), ...)`.
         """
-        var out = uninitialized_storage[Self.O]()
-        var tg = TaskGroup()
-        var p0 = Pointer(to=rebind[Self.S1.I](arg[0]))
-        tg.create_task(_run_zip_branch(self.s1, p0, Pointer(to=out[0])))
-        Pointer(to=out[1]).unsafe_write(
-            self.s2[](rebind[Self.S2.I](arg[1]))
-        )
-        tg.wait()
-        return out^
+        var exec = DefaultExecutor()
+        return self.run_with(exec, arg)
 
     def run_with[E: Executor](self, mut exec: E, arg: Self.I) -> Self.O:
         """Execute this parallel product using executor `exec`.
@@ -414,359 +330,128 @@ struct Zip2[
 
         Args:
             exec: Executor controlling concurrency and tracing.
-            arg: 2-tuple `(in1, in2)`.
+            arg: Input tuple `(in0, in1, ...)`.
 
         Returns:
-            2-tuple `(s1(in1), s2(in2))`.
+            Output tuple `(stages[0](in0), stages[1](in1), ...)`.
         """
+        var out = uninitialized_storage[Self.O]()
+        comptime N = Self.stages.length
         comptime if not E.IS_PARALLEL:
-            var r0 = self.s1[].run_with(exec, rebind[Self.S1.I](arg[0]))
-            var r1 = self.s2[].run_with(exec, rebind[Self.S2.I](arg[1]))
-            return (r0^, r1^)
+            comptime for i in range(N):
+                comptime to = downcast[Self.O.Ts[i], Movable]
+                ref task_i = rebind[
+                    Pointer[Self.stages[i], origin=Self.origin]
+                ](self.tasks[i])
+                ref in_val = rebind[Self.stages[i].I](arg[i])
+                Pointer(to=out[i]).unsafe_bitcast[to]().unsafe_write(
+                    rebind_var[to](task_i[].run_with(exec, in_val))
+                )
+            return out^
         else:
             comptime if E.IS_BOUNDED:
                 if exec.concurrency_limit() == 1:
-                    var r0 = self.s1[].run_with(
-                        exec, rebind[Self.S1.I](arg[0])
-                    )
-                    var r1 = self.s2[].run_with(
-                        exec, rebind[Self.S2.I](arg[1])
-                    )
-                    return (r0^, r1^)
+                    comptime for i in range(N):
+                        comptime to = downcast[Self.O.Ts[i], Movable]
+                        ref task_i = rebind[
+                            Pointer[Self.stages[i], origin=Self.origin]
+                        ](self.tasks[i])
+                        ref in_val = rebind[Self.stages[i].I](arg[i])
+                        Pointer(to=out[i]).unsafe_bitcast[to]().unsafe_write(
+                            rebind_var[to](task_i[].run_with(exec, in_val))
+                        )
+                    return out^
 
+            var tasks_ptr = Pointer(to=self.tasks)
+            var in_ptr = Pointer(to=arg)
+            var out_ptr = Pointer(to=out)
             comptime if E.IS_TRACING:
-                var out = uninitialized_storage[Self.O]()
-                var p0 = Pointer(to=rebind[Self.S1.I](arg[0]))
-                var starts = Array[Int, 2](fill=0)
-                var ends = Array[Int, 2](fill=0)
-                var tg = TaskGroup()
-                tg.create_task(
-                    _run_zip_branch_traced(
-                        self.s1,
-                        p0,
-                        Pointer(to=out[0]),
-                        Pointer(to=starts[0]),
-                        Pointer(to=ends[0]),
+                var starts = Array[Int, N](fill=0)
+                var ends = Array[Int, N](fill=0)
+                var starts_ptr = starts.unsafe_ptr()
+                var ends_ptr = ends.unsafe_ptr()
+                var ctx = _ZipForkCtx(
+                    tasks_ptr, in_ptr, out_ptr, starts_ptr, ends_ptr
+                )
+                var raw = (
+                    Pointer(to=ctx)
+                    .unsafe_bitcast[NoneType]()
+                    .unsafe_origin_cast[MutUntrackedOrigin]()
+                )
+                exec.fork_join[
+                    N,
+                    Self._branch_trampoline[
+                        type_of(tasks_ptr).origin,
+                        type_of(in_ptr).origin,
+                        type_of(out_ptr).origin,
+                        type_of(starts_ptr).origin,
+                        type_of(ends_ptr).origin,
+                        True,
+                    ],
+                ](raw)
+                keep(arg)
+                keep(self)
+                keep(ctx)
+                keep(starts)
+                keep(ends)
+                comptime for i in range(N):
+                    exec.record_span(
+                        reflect[Self.stages[i]].name(), starts[i], ends[i]
                     )
-                )
-                starts[1] = perf_counter_ns()
-                Pointer(to=out[1]).unsafe_write(
-                    self.s2[](rebind[Self.S2.I](arg[1]))
-                )
-                ends[1] = perf_counter_ns()
-                tg.wait()
-                exec.record_span(reflect[Self.S1].name(), starts[0], ends[0])
-                exec.record_span(reflect[Self.S2].name(), starts[1], ends[1])
                 return out^
             else:
-                return self(arg)
+                var dummy_s = 0
+                var dummy_e = 0
+                var s_ptr = Pointer(to=dummy_s)
+                var e_ptr = Pointer(to=dummy_e)
+                var ctx = _ZipForkCtx(
+                    tasks_ptr, in_ptr, out_ptr, s_ptr, e_ptr
+                )
+                var raw = (
+                    Pointer(to=ctx)
+                    .unsafe_bitcast[NoneType]()
+                    .unsafe_origin_cast[MutUntrackedOrigin]()
+                )
+                exec.fork_join[
+                    N,
+                    Self._branch_trampoline[
+                        type_of(tasks_ptr).origin,
+                        type_of(in_ptr).origin,
+                        type_of(out_ptr).origin,
+                        type_of(s_ptr).origin,
+                        type_of(e_ptr).origin,
+                        False,
+                    ],
+                ](raw)
+                keep(arg)
+                keep(self)
+                keep(ctx)
+                return out^
 
 
-struct Zip3[
-    O1: ImmOrigin,
-    O2: ImmOrigin,
-    O3: ImmOrigin,
-    //,
-    S1: Stage,
-    S2: Stage,
-    S3: Stage,
-](ComposableStage) where (
-    conforms_to(S1.I, Movable)
-    and conforms_to(S1.I, Deinitable)
-    and conforms_to(S2.I, Movable)
-    and conforms_to(S2.I, Deinitable)
-    and conforms_to(S3.I, Movable)
-    and conforms_to(S3.I, Deinitable)
-):
-    """Parallel product executing `s1(inp[0])`, `s2(inp[1])`, `s3(inp[2])` concurrently.
+def zip_stages[
+    *stages: Stage,
+](
+    *callables: *stages,
+    out final: Zip[origin=callables.origin, *stages],
+) where (stages.length >= 2 and _AllStageInputsMovableDeinit[stages]):
+    """Create a variadic parallel product stage `(I1, I2, ...) -> (O1, O2, ...)`.
 
     Parameters:
-        O1: Origin of `s1`.
-        O2: Origin of `s2`.
-        O3: Origin of `s3`.
-        S1: First stage type.
-        S2: Second stage type.
-        S3: Third stage type.
+        stages: Stage types applied to each element of the input tuple.
+
+    Args:
+        callables: Two or more stages to execute concurrently.
+
+    Returns:
+        A `Zip` stage conforming to `ComposableStage`.
     """
-
-    comptime _I1 = downcast[Self.S1.I, Movable & Deinitable]
-    comptime _I2 = downcast[Self.S2.I, Movable & Deinitable]
-    comptime _I3 = downcast[Self.S3.I, Movable & Deinitable]
-    comptime I = Tuple[Self._I1, Self._I2, Self._I3]
-    """3-tuple input `(S1.I, S2.I, S3.I)`."""
-    comptime O = Tuple[Self.S1.O, Self.S2.O, Self.S3.O]
-    """3-tuple output `(S1.O, S2.O, S3.O)`."""
-
-    var s1: Pointer[Self.S1, Self.O1]
-    """Pointer to the first stage."""
-    var s2: Pointer[Self.S2, Self.O2]
-    """Pointer to the second stage."""
-    var s3: Pointer[Self.S3, Self.O3]
-    """Pointer to the third stage."""
-
-    def __init__(
-        out self,
-        ref[Self.O1] s1: Self.S1,
-        ref[Self.O2] s2: Self.S2,
-        ref[Self.O3] s3: Self.S3,
-    ):
-        """Initialize with references to three stages.
-
-        Args:
-            s1: First stage applied to `arg[0]`.
-            s2: Second stage applied to `arg[1]`.
-            s3: Third stage applied to `arg[2]`.
-        """
-        self.s1 = Pointer(to=s1)
-        self.s2 = Pointer(to=s2)
-        self.s3 = Pointer(to=s3)
-
-    def __call__(self, arg: Self.I) -> Self.O:
-        """Execute all three stages concurrently on their tuple elements.
-
-        Args:
-            arg: 3-tuple `(in1, in2, in3)`.
-
-        Returns:
-            3-tuple `(s1(in1), s2(in2), s3(in3))`.
-        """
-        var out = uninitialized_storage[Self.O]()
-        var tg = TaskGroup()
-        var p0 = Pointer(to=rebind[Self.S1.I](arg[0]))
-        var p1 = Pointer(to=rebind[Self.S2.I](arg[1]))
-        tg.create_task(_run_zip_branch(self.s1, p0, Pointer(to=out[0])))
-        tg.create_task(_run_zip_branch(self.s2, p1, Pointer(to=out[1])))
-        Pointer(to=out[2]).unsafe_write(
-            self.s3[](rebind[Self.S3.I](arg[2]))
+    final = uninitialized_storage[type_of(final)]()
+    comptime for i in range(stages.length):
+        comptime ti = type_of(final.tasks[i])
+        Pointer(to=final.tasks[i]).unsafe_write(
+            rebind_var[ti](Pointer(to=callables[i]))
         )
-        tg.wait()
-        return out^
-
-    def run_with[E: Executor](self, mut exec: E, arg: Self.I) -> Self.O:
-        """Execute this 3-way parallel product using executor `exec`.
-
-        Parameters:
-            E: Executor strategy type.
-
-        Args:
-            exec: Executor controlling concurrency and tracing.
-            arg: 3-tuple `(in1, in2, in3)`.
-
-        Returns:
-            3-tuple `(s1(in1), s2(in2), s3(in3))`.
-        """
-        comptime if not E.IS_PARALLEL:
-            var r0 = self.s1[].run_with(exec, rebind[Self.S1.I](arg[0]))
-            var r1 = self.s2[].run_with(exec, rebind[Self.S2.I](arg[1]))
-            var r2 = self.s3[].run_with(exec, rebind[Self.S3.I](arg[2]))
-            return (r0^, r1^, r2^)
-        else:
-            comptime if not E.IS_BOUNDED:
-                comptime if E.IS_TRACING:
-                    var out = uninitialized_storage[Self.O]()
-                    var p0 = Pointer(to=rebind[Self.S1.I](arg[0]))
-                    var p1 = Pointer(to=rebind[Self.S2.I](arg[1]))
-                    var starts = Array[Int, 3](fill=0)
-                    var ends = Array[Int, 3](fill=0)
-                    var tg = TaskGroup()
-                    tg.create_task(
-                        _run_zip_branch_traced(
-                            self.s1,
-                            p0,
-                            Pointer(to=out[0]),
-                            Pointer(to=starts[0]),
-                            Pointer(to=ends[0]),
-                        )
-                    )
-                    tg.create_task(
-                        _run_zip_branch_traced(
-                            self.s2,
-                            p1,
-                            Pointer(to=out[1]),
-                            Pointer(to=starts[1]),
-                            Pointer(to=ends[1]),
-                        )
-                    )
-                    starts[2] = perf_counter_ns()
-                    Pointer(to=out[2]).unsafe_write(
-                        self.s3[](rebind[Self.S3.I](arg[2]))
-                    )
-                    ends[2] = perf_counter_ns()
-                    tg.wait()
-                    exec.record_span(
-                        reflect[Self.S1].name(), starts[0], ends[0]
-                    )
-                    exec.record_span(
-                        reflect[Self.S2].name(), starts[1], ends[1]
-                    )
-                    exec.record_span(
-                        reflect[Self.S3].name(), starts[2], ends[2]
-                    )
-                    return out^
-                else:
-                    return self(arg)
-            else:
-                var limit = exec.concurrency_limit()
-                if limit == 1:
-                    var r0 = self.s1[].run_with(
-                        exec, rebind[Self.S1.I](arg[0])
-                    )
-                    var r1 = self.s2[].run_with(
-                        exec, rebind[Self.S2.I](arg[1])
-                    )
-                    var r2 = self.s3[].run_with(
-                        exec, rebind[Self.S3.I](arg[2])
-                    )
-                    return (r0^, r1^, r2^)
-
-                var out = uninitialized_storage[Self.O]()
-                var p0 = Pointer(to=rebind[Self.S1.I](arg[0]))
-                var p1 = Pointer(to=rebind[Self.S2.I](arg[1]))
-                comptime if E.IS_TRACING:
-                    var starts = Array[Int, 3](fill=0)
-                    var ends = Array[Int, 3](fill=0)
-                    if limit == 2:
-                        # Wave 1: branch 0 on worker + branch 1 inline
-                        var tg = TaskGroup()
-                        tg.create_task(
-                            _run_zip_branch_traced(
-                                self.s1,
-                                p0,
-                                Pointer(to=out[0]),
-                                Pointer(to=starts[0]),
-                                Pointer(to=ends[0]),
-                            )
-                        )
-                        starts[1] = perf_counter_ns()
-                        Pointer(to=out[1]).unsafe_write(
-                            self.s2[](rebind[Self.S2.I](arg[1]))
-                        )
-                        ends[1] = perf_counter_ns()
-                        tg.wait()
-                        # Wave 2: branch 2 inline (no TaskGroup needed)
-                        starts[2] = perf_counter_ns()
-                        Pointer(to=out[2]).unsafe_write(
-                            self.s3[](rebind[Self.S3.I](arg[2]))
-                        )
-                        ends[2] = perf_counter_ns()
-                    else:
-                        var tg = TaskGroup()
-                        tg.create_task(
-                            _run_zip_branch_traced(
-                                self.s1,
-                                p0,
-                                Pointer(to=out[0]),
-                                Pointer(to=starts[0]),
-                                Pointer(to=ends[0]),
-                            )
-                        )
-                        tg.create_task(
-                            _run_zip_branch_traced(
-                                self.s2,
-                                p1,
-                                Pointer(to=out[1]),
-                                Pointer(to=starts[1]),
-                                Pointer(to=ends[1]),
-                            )
-                        )
-                        starts[2] = perf_counter_ns()
-                        Pointer(to=out[2]).unsafe_write(
-                            self.s3[](rebind[Self.S3.I](arg[2]))
-                        )
-                        ends[2] = perf_counter_ns()
-                        tg.wait()
-                    exec.record_span(
-                        reflect[Self.S1].name(), starts[0], ends[0]
-                    )
-                    exec.record_span(
-                        reflect[Self.S2].name(), starts[1], ends[1]
-                    )
-                    exec.record_span(
-                        reflect[Self.S3].name(), starts[2], ends[2]
-                    )
-                    return out^
-                else:
-                    if limit == 2:
-                        var tg = TaskGroup()
-                        tg.create_task(
-                            _run_zip_branch(self.s1, p0, Pointer(to=out[0]))
-                        )
-                        Pointer(to=out[1]).unsafe_write(
-                            self.s2[](rebind[Self.S2.I](arg[1]))
-                        )
-                        tg.wait()
-                        Pointer(to=out[2]).unsafe_write(
-                            self.s3[](rebind[Self.S3.I](arg[2]))
-                        )
-                        return out^
-                    return self(arg)
-
-
-def zip_stages[
-    O1: ImmOrigin, O2: ImmOrigin, //, S1: Stage, S2: Stage
-](ref[O1] s1: S1, ref[O2] s2: S2) -> Zip2[
-    O1=O1, O2=O2, S1, S2
-] where (
-    conforms_to(S1.I, Movable)
-    and conforms_to(S1.I, Deinitable)
-    and conforms_to(S2.I, Movable)
-    and conforms_to(S2.I, Deinitable)
-):
-    """Create a 2-way parallel product stage `(I1, I2) -> (O1, O2)`.
-
-    Parameters:
-        O1: Origin of `s1`.
-        O2: Origin of `s2`.
-        S1: First stage type.
-        S2: Second stage type.
-
-    Args:
-        s1: Stage applied to element 0.
-        s2: Stage applied to element 1.
-
-    Returns:
-        A `Zip2` stage conforming to `ComposableStage`.
-    """
-    return Zip2(s1, s2)
-
-
-def zip_stages[
-    O1: ImmOrigin,
-    O2: ImmOrigin,
-    O3: ImmOrigin,
-    //,
-    S1: Stage,
-    S2: Stage,
-    S3: Stage,
-](ref[O1] s1: S1, ref[O2] s2: S2, ref[O3] s3: S3) -> Zip3[
-    O1=O1, O2=O2, O3=O3, S1, S2, S3
-] where (
-    conforms_to(S1.I, Movable)
-    and conforms_to(S1.I, Deinitable)
-    and conforms_to(S2.I, Movable)
-    and conforms_to(S2.I, Deinitable)
-    and conforms_to(S3.I, Movable)
-    and conforms_to(S3.I, Deinitable)
-):
-    """Create a 3-way parallel product stage `(I1, I2, I3) -> (O1, O2, O3)`.
-
-    Parameters:
-        O1: Origin of `s1`.
-        O2: Origin of `s2`.
-        O3: Origin of `s3`.
-        S1: First stage type.
-        S2: Second stage type.
-        S3: Third stage type.
-
-    Args:
-        s1: Stage applied to element 0.
-        s2: Stage applied to element 1.
-        s3: Stage applied to element 2.
-
-    Returns:
-        A `Zip3` stage conforming to `ComposableStage`.
-    """
-    return Zip3(s1, s2, s3)
 
 
 # ===----------------------------------------------------------------------=== #
@@ -774,27 +459,30 @@ def zip_stages[
 # ===----------------------------------------------------------------------=== #
 
 
-__async def _run_map_worker[
-    S: Stage,
-    InT: _CopyMovStageVal,
-    OutT: _CopyMovStageVal,
-    s_orig: ImmOrigin,
-    in_orig: ImmOrigin,
-    out_orig: MutOrigin,
-    next_orig: MutOrigin,
-](
-    stage_ptr: Pointer[S, s_orig],
-    in_base: Pointer[InT, in_orig],
-    out_base: Pointer[OutT, out_orig],
-    next_ptr: Pointer[Atomic[Int64], next_orig],
-    n: Int,
-):
-    while True:
-        var idx = Int(next_ptr[].fetch_add(1))
-        if idx >= n:
-            break
-        var res = stage_ptr[](rebind[S.I](in_base[unsafe_offset=idx]))
-        out_base.unsafe_offset(idx).unsafe_write(rebind_var[OutT](res^))
+@fieldwise_init
+struct _MapCtx[
+    origin: ImmOrigin,
+    Inner: Stage,
+    InElem: _CopyMovStageVal,
+    OutElem: _CopyMovStageVal,
+](TrivialRegisterPassable):
+    var stage_ptr: Pointer[Self.Inner, Self.origin]
+    var in_base: Pointer[Self.InElem, ImmUntrackedOrigin]
+    var out_base: Pointer[Self.OutElem, MutUntrackedOrigin]
+
+
+def _map_range_fn[
+    origin: ImmOrigin,
+    Inner: Stage,
+    InElem: _CopyMovStageVal,
+    OutElem: _CopyMovStageVal,
+](start: Int, end: Int, raw_ctx: OpaquePointer[MutUntrackedOrigin]):
+    var c = raw_ctx.unsafe_bitcast[
+        _MapCtx[origin, Inner, InElem, OutElem]
+    ]()[]
+    for idx in range(start, end):
+        var res = c.stage_ptr[](rebind[Inner.I](c.in_base[unsafe_offset=idx]))
+        c.out_base.unsafe_offset(idx).unsafe_write(rebind_var[OutElem](res^))
 
 
 struct Map[origin: ImmOrigin, //, Inner: Stage](ComposableStage) where (
@@ -808,7 +496,8 @@ struct Map[origin: ImmOrigin, //, Inner: Stage](ComposableStage) where (
     """Dynamic parallel map applying `Inner` to each element of `List[Inner.I]`.
 
     Preserves input element order in the returned `List[Inner.O]`. Optional
-    `max_concurrency` caps concurrent tasks in flight per wave (`0` = unbounded).
+    `max_concurrency` caps concurrent workers (`0` = unbounded) and `grain_size`
+    controls the minimum range size dispatched per parallel task.
 
     Parameters:
         origin: Origin of the wrapped stage reference.
@@ -825,67 +514,65 @@ struct Map[origin: ImmOrigin, //, Inner: Stage](ComposableStage) where (
     var inner: Pointer[Self.Inner, Self.origin]
     """Pointer to the per-element stage."""
     var max_concurrency: Int
-    """Maximum concurrent tasks per wave (`0` = unbounded)."""
+    """Maximum concurrent workers (`0` = unbounded)."""
+    var grain_size: Int
+    """Minimum sub-range size per parallel task (clamped to `>= 1`)."""
 
     def __init__(
         out self,
         ref[Self.origin] inner: Self.Inner,
         max_concurrency: Int = 0,
+        grain_size: Int = 1,
     ):
         """Initialize a dynamic parallel map stage.
 
         Args:
             inner: Stage to execute on every input element.
             max_concurrency: Optional concurrency cap (`0` for unbounded).
+            grain_size: Minimum range size per task (`<= 0` treated as `1`).
         """
         self.inner = Pointer(to=inner)
         self.max_concurrency = max_concurrency if max_concurrency > 0 else 0
+        self.grain_size = grain_size if grain_size > 0 else 1
 
-    def _run_waves(self, arg: Self.I, limit: Int) -> Self.O:
+    def _run_sequential(self, arg: Self.I) -> Self.O:
+        var n = len(arg)
+        var out = Self.O(capacity=n)
+        for i in range(n):
+            var r = self.inner[](rebind[Self.Inner.I](arg[i]))
+            out.append(rebind_var[Self._ElemOut](r^))
+        return out^
+
+    def _run_parallel[E: Executor](self, mut exec: E, arg: Self.I) -> Self.O:
         var n = len(arg)
         if n == 0:
             return Self.O()
+        if n == 1:
+            return self._run_sequential(arg)
 
-        var workers = min(limit, n) if limit > 0 else min(
-            max(num_logical_cores(), 1), n
-        )
-        if workers <= 1 or n == 1:
-            var out = Self.O(capacity=n)
-            for i in range(n):
-                var r = self.inner[](rebind[Self.Inner.I](arg[i]))
-                out.append(rebind_var[Self._ElemOut](r^))
-            return out^
-
-        # Zero-copy uninitialized output buffer with single-TaskGroup atomic work-stealing.
         var results = Self.O(unsafe_uninit_length=n)
-        var in_base = arg.unsafe_ptr().as_imm()
-        var out_base = results.unsafe_ptr()
-        var next_idx = Atomic[Int64](0)
-        var next_ptr = Pointer(to=next_idx)
-
-        var tg = TaskGroup()
-        for _ in range(workers - 1):
-            tg.create_task(
-                _run_map_worker[Self.Inner, Self._ElemIn, Self._ElemOut](
-                    self.inner, in_base, out_base, next_ptr, n
-                )
-            )
-
-        # Caller thread participates in work-stealing directly until all items are claimed.
-        while True:
-            var idx = Int(next_idx.fetch_add(1))
-            if idx >= n:
-                break
-            var r = self.inner[](rebind[Self.Inner.I](arg[idx]))
-            out_base.unsafe_offset(idx).unsafe_write(
-                rebind_var[Self._ElemOut](r^)
-            )
-
-        tg.wait()
-        keep(results)
+        var in_base = (
+            arg.unsafe_ptr().as_imm().unsafe_origin_cast[ImmUntrackedOrigin]()
+        )
+        var out_base = results.unsafe_ptr().unsafe_origin_cast[
+            MutUntrackedOrigin
+        ]()
+        var ctx = _MapCtx[
+            Self.origin, Self.Inner, Self._ElemIn, Self._ElemOut
+        ](self.inner, in_base, out_base)
+        var raw_ctx = (
+            Pointer(to=ctx)
+            .unsafe_bitcast[NoneType]()
+            .unsafe_origin_cast[MutUntrackedOrigin]()
+        )
+        exec.parallel_for[
+            _map_range_fn[
+                Self.origin, Self.Inner, Self._ElemIn, Self._ElemOut
+            ]
+        ](n, self.grain_size, raw_ctx)
         keep(arg)
         keep(self)
-        keep(next_idx)
+        keep(ctx)
         return results^
 
     def __call__(self, arg: Self.I) -> Self.O:
@@ -897,7 +584,16 @@ struct Map[origin: ImmOrigin, //, Inner: Stage](ComposableStage) where (
         Returns:
             Output list of transformed elements in original order.
         """
-        return self._run_waves(arg, self.max_concurrency)
+        var n = len(arg)
+        if n == 0:
+            return Self.O()
+        if self.max_concurrency == 1 or n == 1:
+            return self._run_sequential(arg)
+        if self.max_concurrency > 0:
+            var bounded = BoundedExecutor(self.max_concurrency)
+            return self._run_parallel(bounded, arg)
+        var exec = DefaultExecutor()
+        return self._run_parallel(exec, arg)
 
     def run_with[E: Executor](self, mut exec: E, arg: Self.I) -> Self.O:
         """Execute this dynamic map using executor `exec`.
@@ -913,9 +609,14 @@ struct Map[origin: ImmOrigin, //, Inner: Stage](ComposableStage) where (
             Output list of transformed elements.
         """
         var token = exec.on_stage_start(reflect[Self].name())
+        var n = len(arg)
+        if n == 0:
+            exec.on_stage_end(reflect[Self].name(), token)
+            return Self.O()
+
         comptime if not E.IS_PARALLEL:
-            var out = Self.O(capacity=len(arg))
-            for i in range(len(arg)):
+            var out = Self.O(capacity=n)
+            for i in range(n):
                 var r = self.inner[].run_with(
                     exec, rebind[Self.Inner.I](arg[i])
                 )
@@ -924,20 +625,27 @@ struct Map[origin: ImmOrigin, //, Inner: Stage](ComposableStage) where (
             return out^
         else:
             var exec_limit = exec.concurrency_limit()
-            var effective_limit = self.max_concurrency
-            if exec_limit > 0:
-                if effective_limit <= 0 or exec_limit < effective_limit:
-                    effective_limit = exec_limit
-            var res = self._run_waves(arg, effective_limit)
+            if self.max_concurrency == 1 or exec_limit == 1 or n == 1:
+                var res = self._run_sequential(arg)
+                exec.on_stage_end(reflect[Self].name(), token)
+                return res^
+            if self.max_concurrency > 0 and (
+                exec_limit == 0 or self.max_concurrency < exec_limit
+            ):
+                var bounded = BoundedExecutor(self.max_concurrency)
+                var res = self._run_parallel(bounded, arg)
+                exec.on_stage_end(reflect[Self].name(), token)
+                return res^
+            var res = self._run_parallel(exec, arg)
             exec.on_stage_end(reflect[Self].name(), token)
             return res^
 
 
 def map_stage[
     origin: ImmOrigin, //, Inner: Stage
-](ref[origin] inner: Inner, max_concurrency: Int = 0) -> Map[
-    origin=origin, Inner
-] where (
+](
+    ref[origin] inner: Inner, max_concurrency: Int = 0, grain_size: Int = 1
+) -> Map[origin=origin, Inner] where (
     conforms_to(Inner.I, Copyable)
     and conforms_to(Inner.I, Movable)
     and conforms_to(Inner.I, Deinitable)
@@ -953,12 +661,13 @@ def map_stage[
 
     Args:
         inner: Stage applied to every item.
-        max_concurrency: Maximum concurrent tasks per wave (`0` = unbounded).
+        max_concurrency: Maximum concurrent workers (`0` = unbounded).
+        grain_size: Minimum range size per parallel task (`<= 0` treated as `1`).
 
     Returns:
         A `Map` stage conforming to `ComposableStage`.
     """
-    return Map(inner, max_concurrency)
+    return Map(inner, max_concurrency, grain_size)
 
 
 # ===----------------------------------------------------------------------=== #
@@ -1106,20 +815,120 @@ trait OutputSink:
         ...
 
 
-__async def _run_stream_item[
+@fieldwise_init
+struct _StreamWindowCtx[
     S: Stage,
-    InT: AnyType,
-    OutT: _CopyMovStageVal,
-    stage_orig: ImmOrigin,
-    in_orig: ImmOrigin,
-    out_orig: MutOrigin,
+    InElem: _CopyMovStageVal,
+    OutElem: _CopyMovStageVal,
+](TrivialRegisterPassable) where (S.I == InElem and S.O == OutElem):
+    var stage_ptr: Pointer[Self.S, ImmUntrackedOrigin]
+    var in_base: Pointer[Self.InElem, ImmUntrackedOrigin]
+    var slots_base: Pointer[Optional[Self.OutElem], MutUntrackedOrigin]
+
+
+def _stream_range_fn[
+    S: Stage,
+    InElem: _CopyMovStageVal,
+    OutElem: _CopyMovStageVal,
+](start: Int, end: Int, raw_ctx: OpaquePointer[MutUntrackedOrigin]) where (
+    S.I == InElem and S.O == OutElem
+):
+    var c = raw_ctx.unsafe_bitcast[
+        _StreamWindowCtx[S, InElem, OutElem]
+    ]()[]
+    for j in range(start, end):
+        var res = c.stage_ptr[](rebind[S.I](c.in_base[unsafe_offset=j]))
+        c.slots_base.unsafe_offset(j)[] = rebind_var[OutElem](res^)
+
+
+def stream_map_with[
+    E: Executor,
+    S: Stage,
+    InElem: _CopyMovStageVal,
+    OutElem: _CopyMovStageVal,
+    Sink: OutputSink,
 ](
-    stage_ptr: Pointer[S, stage_orig],
-    in_ptr: Pointer[InT, in_orig],
-    out_ptr: Pointer[Optional[OutT], out_orig],
-) where (S.I == InT and S.O == OutT):
-    var res = stage_ptr[](rebind[S.I](in_ptr[]))
-    out_ptr[] = rebind_var[OutT](res^)
+    mut exec: E,
+    stage: S,
+    items: List[InElem],
+    max_in_flight: Int,
+    mut sink: Sink,
+) where (S.I == InElem and S.O == OutElem and Sink.Item == OutElem):
+    """Execute `stage` across `items` in bounded parallel windows using `exec`.
+
+    Parameters:
+        E: Executor strategy type.
+        S: Element-wise stage type.
+        InElem: Input item type (must match `S.I`).
+        OutElem: Output item type (must match `S.O`).
+        Sink: Consumer type implementing `OutputSink` for `OutElem`.
+
+    Args:
+        exec: Executor controlling parallel window execution.
+        stage: Stage applied to each input item.
+        items: Input items to process.
+        max_in_flight: Maximum concurrent tasks per window (`<= 1` runs sequentially).
+        sink: Output consumer receiving items in input order.
+    """
+    var n = len(items)
+    if n == 0:
+        return
+
+    comptime if not E.IS_PARALLEL:
+        for i in range(n):
+            var r = stage.run_with(exec, rebind[S.I](items[i]))
+            sink.on_item(rebind_var[Sink.Item](r^))
+        return
+    else:
+        if max_in_flight <= 1 or exec.concurrency_limit() == 1 or n == 1:
+            for i in range(n):
+                var r = stage(rebind[S.I](items[i]))
+                sink.on_item(rebind_var[Sink.Item](r^))
+            return
+
+        var window = min(max_in_flight, n)
+        var stage_ptr = Pointer(to=stage).unsafe_origin_cast[
+            ImmUntrackedOrigin
+        ]()
+        var slots = List[Optional[OutElem]](length=window, fill=None)
+        var slots_base = slots.unsafe_ptr().unsafe_origin_cast[
+            MutUntrackedOrigin
+        ]()
+        var items_base = (
+            items.unsafe_ptr()
+            .as_imm()
+            .unsafe_origin_cast[ImmUntrackedOrigin]()
+        )
+        var offset = 0
+        while offset < n:
+            var count = min(window, n - offset)
+            if count == 1:
+                var r = stage(rebind[S.I](items[offset]))
+                sink.on_item(rebind_var[Sink.Item](r^))
+                offset += 1
+                continue
+            var ctx = _StreamWindowCtx[S, InElem, OutElem](
+                stage_ptr,
+                items_base.unsafe_offset(offset),
+                slots_base,
+            )
+            var raw_ctx = (
+                Pointer(to=ctx)
+                .unsafe_bitcast[NoneType]()
+                .unsafe_origin_cast[MutUntrackedOrigin]()
+            )
+            exec.parallel_for[_stream_range_fn[S, InElem, OutElem]](
+                count, 1, raw_ctx
+            )
+            keep(items)
+            keep(stage)
+            keep(slots)
+            keep(ctx)
+            for j in range(count):
+                if slots[j]:
+                    var item = slots[j].unsafe_take()
+                    sink.on_item(rebind_var[Sink.Item](item^))
+            offset += count
 
 
 def stream_map[
@@ -1152,42 +961,8 @@ def stream_map[
         max_in_flight: Maximum concurrent tasks per window (`<= 1` runs sequentially).
         sink: Output consumer receiving items in input order.
     """
-    var n = len(items)
-    if n == 0:
-        return
-
-    if max_in_flight <= 1 or n == 1:
-        for i in range(n):
-            var r = stage(rebind[S.I](items[i]))
-            sink.on_item(rebind_var[Sink.Item](r^))
-        return
-
-    var window = min(max_in_flight, n)
-    var stage_ptr = Pointer(to=stage)
-    var slots = List[Optional[OutElem]](length=window, fill=None)
-    var offset = 0
-    while offset < n:
-        var count = min(window, n - offset)
-        if count == 1:
-            var r = stage(rebind[S.I](items[offset]))
-            sink.on_item(rebind_var[Sink.Item](r^))
-            offset += 1
-            continue
-        var last = count - 1
-        var tg = TaskGroup()
-        for j in range(last):
-            var in_ptr = Pointer(to=items[offset + j])
-            var out_ptr = Pointer(to=slots[j])
-            tg.create_task(_run_stream_item(stage_ptr, in_ptr, out_ptr))
-        var r_last = stage(rebind[S.I](items[offset + last]))
-        slots[last] = rebind_var[OutElem](r_last^)
-        tg.wait()
-        keep(items)
-        keep(stage)
-        keep(slots)
-        for j in range(count):
-            if slots[j]:
-                var item = slots[j].unsafe_take()
-                sink.on_item(rebind_var[Sink.Item](item^))
-        offset += count
+    var exec = DefaultExecutor()
+    stream_map_with[DefaultExecutor, S, InElem, OutElem, Sink](
+        exec, stage, items, max_in_flight, sink
+    )
 

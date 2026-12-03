@@ -1,11 +1,15 @@
 """In-place mutable stateful task pipelines using unified `|` and `&` operators.
 
 Consolidates legacy `mostra.void.mutable` into a single variadic representation
-where chained `&` fan-outs flatten into one `TaskGroup` instead of spawning
-nested `TaskGroup` trees.
+where chained `&` fan-outs flatten into one parallel fork-join group via the
+active `Executor`.
 """
 
-from .._internal.runtime import TaskGroup
+from std.benchmark import keep
+from std.reflection import reflect
+from std.time import perf_counter_ns
+
+from ..executors import DefaultExecutor, Executor
 
 comptime _MovableMut = _MutCall & Movable & Deinitable
 
@@ -26,6 +30,23 @@ trait _MutCall:
 
     def __call__(mut self):
         ...
+
+    def run_with[E: Executor](mut self, mut exec: E):
+        """Execute this mutable stage using a pluggable `Executor`.
+
+        Default implementation wraps `self.__call__()` with `exec`'s start/end
+        hooks. Composite stages (`Series`, `Parallel`) override this to
+        propagate `exec` into child stages.
+
+        Parameters:
+            E: Executor strategy type.
+
+        Args:
+            exec: Executor controlling concurrency and tracing.
+        """
+        var token = exec.on_stage_start(reflect[Self].name())
+        self.__call__()
+        exec.on_stage_end(reflect[Self].name(), token)
 
 
 trait MutStage(_MutCall):
@@ -85,7 +106,7 @@ trait MutStage(_MutCall):
             other: Parallel mutable stage.
 
         Returns:
-            A flat `Parallel` executing both in one `TaskGroup`.
+            A flat `Parallel` executing both concurrently.
         """
         return Parallel(Tuple(_MutTaskRef(self), _MutTaskRef(other)))
 
@@ -103,7 +124,7 @@ trait MutStage(_MutCall):
             other: Owned parallel stage.
 
         Returns:
-            A flat `Parallel` executing both in one `TaskGroup`.
+            A flat `Parallel` executing both concurrently.
         """
         return Parallel(Tuple(_MutTaskRef(self), other^))
 
@@ -115,7 +136,7 @@ trait MutStage(_MutCall):
             other_ts,
         ]()
     ]:
-        """Combine a borrowed stage with a right-hand `Parallel`, flattening into one `TaskGroup`.
+        """Combine a borrowed stage with a right-hand `Parallel`, flattening into one parallel group.
 
         Parameters:
             s: Origin of `self`.
@@ -151,6 +172,9 @@ struct _MutTaskRef[origin: MutOrigin, //, T: _MutCall](
     def __call__(mut self):
         self.inner[]()
 
+    def run_with[E: Executor](mut self, mut exec: E):
+        self.inner[].run_with(exec)
+
 
 struct Series[*Ts: _MovableMut](_MutCall, Movable):
     """Flattened sequential pipeline of borrowed or owned mutable stages.
@@ -174,6 +198,18 @@ struct Series[*Ts: _MovableMut](_MutCall, Movable):
         """Execute all stages sequentially in order."""
         comptime for i in range(Self.Ts.length):
             self.tasks[i].__call__()
+
+    def run_with[E: Executor](mut self, mut exec: E):
+        """Execute all stages sequentially using `exec`.
+
+        Parameters:
+            E: Executor strategy type.
+
+        Args:
+            exec: Executor controlling concurrency and tracing.
+        """
+        comptime for i in range(Self.Ts.length):
+            self.tasks[i].run_with(exec)
 
     def __or__[
         o: MutOrigin, //
@@ -255,7 +291,7 @@ struct Series[*Ts: _MovableMut](_MutCall, Movable):
     ](deinit self, var other: Parallel[*other_ts]) -> Parallel[
         *_concat_mut_many[TypeList.of[Trait=_MovableMut, Self](), other_ts]()
     ]:
-        """Run this sequential pipeline alongside a `Parallel` group in one `TaskGroup`.
+        """Run this sequential pipeline alongside a `Parallel` group in one parallel barrier.
 
         Parameters:
             other_ts: Stages inside the right-hand `Parallel`.
@@ -278,11 +314,36 @@ struct Series[*Ts: _MovableMut](_MutCall, Movable):
         )
 
 
+@fieldwise_init
+struct _MutParallelCtx[
+    Ts: TypeList[Trait=_MovableMut, _],
+    IS_TRACING: Bool,
+](Copyable, Movable):
+    var tasks_ptr: Pointer[Tuple[*Self.Ts], MutUntrackedOrigin]
+    var starts_ptr: Optional[Pointer[Int, MutUntrackedOrigin]]
+    var ends_ptr: Optional[Pointer[Int, MutUntrackedOrigin]]
+
+
+def _mut_branch_trampoline[
+    Ts: TypeList[Trait=_MovableMut, _],
+    IS_TRACING: Bool,
+](branch_idx: Int, raw_ctx: OpaquePointer[MutUntrackedOrigin]):
+    var c = raw_ctx.unsafe_bitcast[_MutParallelCtx[Ts, IS_TRACING]]()
+    comptime for i in range(Ts.length):
+        if branch_idx == i:
+            comptime if IS_TRACING:
+                c[].starts_ptr.value().unsafe_offset(i)[] = perf_counter_ns()
+            c[].tasks_ptr[][i].__call__()
+            comptime if IS_TRACING:
+                c[].ends_ptr.value().unsafe_offset(i)[] = perf_counter_ns()
+            return
+
+
 struct Parallel[*Ts: _MovableMut](_MutCall, Movable):
-    """Flattened parallel pipeline executing all mutable stages in one `TaskGroup`.
+    """Flattened parallel pipeline executing all mutable stages in one fork-join group.
 
     Chaining `a & b & c & d` or `(a & b) & (c & d)` merges all branches into a
-    single flat `TaskGroup`, avoiding nested `TaskGroup` thread-pool contention.
+    single flat `Parallel` stage, avoiding nested thread-pool contention.
 
     Parameters:
         Ts: Types of stages executed concurrently.
@@ -305,22 +366,80 @@ struct Parallel[*Ts: _MovableMut](_MutCall, Movable):
     def _into_tasks(deinit self) -> Tuple[*Self.Ts]:
         return self.tasks^
 
-    @staticmethod
-    __async def _run_task[T: _MutCall, o: MutOrigin](t: Pointer[T, o]):
-        t[].__call__()
-
     def __call__(mut self):
-        """Execute all mutable stages concurrently in one `TaskGroup`."""
+        """Execute all mutable stages concurrently using `DefaultExecutor`."""
+        var exec = DefaultExecutor()
+        self.run_with(exec)
+
+    def run_with[E: Executor](mut self, mut exec: E):
+        """Execute all mutable stages according to executor `exec`.
+
+        Parameters:
+            E: Executor strategy type.
+
+        Args:
+            exec: Executor controlling concurrency and tracing.
+        """
         comptime N = Self.Ts.length
-        comptime if N == 1:
-            self.tasks[0].__call__()
+        comptime if not E.IS_PARALLEL:
+            comptime for i in range(N):
+                self.tasks[i].run_with(exec)
             return
-        comptime last = N - 1
-        var tg = TaskGroup()
-        comptime for i in range(last):
-            tg.create_task(Self._run_task(Pointer(to=self.tasks[i])))
-        self.tasks[last].__call__()
-        tg.wait()
+        else:
+            comptime if E.IS_BOUNDED:
+                if exec.concurrency_limit() == 1:
+                    comptime for i in range(N):
+                        self.tasks[i].run_with(exec)
+                    return
+
+            comptime if N == 1:
+                comptime if E.IS_TRACING:
+                    self.tasks[0].run_with(exec)
+                else:
+                    self.tasks[0].__call__()
+                return
+
+            var tasks_ptr = Pointer(to=self.tasks).unsafe_origin_cast[
+                MutUntrackedOrigin
+            ]()
+            comptime if E.IS_TRACING:
+                var starts = Array[Int, N](fill=0)
+                var ends = Array[Int, N](fill=0)
+                var ctx = _MutParallelCtx[Self.Ts, True](
+                    tasks_ptr,
+                    starts.unsafe_ptr().unsafe_origin_cast[
+                        MutUntrackedOrigin
+                    ](),
+                    ends.unsafe_ptr().unsafe_origin_cast[
+                        MutUntrackedOrigin
+                    ](),
+                )
+                var raw = (
+                    Pointer(to=ctx)
+                    .unsafe_bitcast[NoneType]()
+                    .unsafe_origin_cast[MutUntrackedOrigin]()
+                )
+                exec.fork_join[N, _mut_branch_trampoline[Self.Ts, True]](raw)
+                keep(ctx)
+                keep(starts)
+                keep(ends)
+                comptime for i in range(N):
+                    exec.record_span(
+                        reflect[Self.Ts[i]].name(), starts[i], ends[i]
+                    )
+            else:
+                var ctx = _MutParallelCtx[Self.Ts, False](
+                    tasks_ptr,
+                    Optional[Pointer[Int, MutUntrackedOrigin]](),
+                    Optional[Pointer[Int, MutUntrackedOrigin]](),
+                )
+                var raw = (
+                    Pointer(to=ctx)
+                    .unsafe_bitcast[NoneType]()
+                    .unsafe_origin_cast[MutUntrackedOrigin]()
+                )
+                exec.fork_join[N, _mut_branch_trampoline[Self.Ts, False]](raw)
+                keep(ctx)
 
     def __and__[
         o: MutOrigin, //
@@ -371,7 +490,7 @@ struct Parallel[*Ts: _MovableMut](_MutCall, Movable):
     ](deinit self, var other: Parallel[*other_ts]) -> Parallel[
         *_concat_mut_many[Self.Ts, other_ts]()
     ]:
-        """Merge another `Parallel` group into this one in a single flat `TaskGroup`.
+        """Merge another `Parallel` group into this one in a single flat parallel group.
 
         Parameters:
             other_ts: Stages inside the right-hand `Parallel`.

@@ -2,14 +2,18 @@
 
 Enables Mojo stages that can `raises` to compose cleanly via `|` and `&`:
 - Sequential stages (`|`) short-circuit on the first error and propagate it.
-- Parallel stages (`&`, flattened into one `TaskGroup`) capture per-branch
-  errors and re-raise after `tg.wait()` (combining messages if multiple branches
-  fail).
+- Parallel stages (`&`, flattened into one `RaisingParallel`) execute through a
+  pluggable `Executor`, capture per-branch errors, destroy only initialized
+  slots on partial failure, and re-raise after all branches join.
 """
 
+from std.benchmark import keep
 from std.builtin.rebind import downcast
+from std.reflection import reflect
+from std.time import perf_counter_ns
 
-from .._internal.runtime import TaskGroup, uninitialized_storage
+from .._internal.runtime import uninitialized_storage
+from ..executors import DefaultExecutor, Executor
 
 comptime FallibleToOut[t: FallibleStage] = t.O
 """Extract the output type of a `FallibleStage`.
@@ -54,6 +58,9 @@ comptime _concat_fallible_many[
 ] = TypeList._concat[v1.values, v2.values]
 
 
+# TODO(MOCO-4470): Keep `FallibleStage` separate from `Stage` until Mojo's
+# typed `raises E` allows binding non-raising callers to `E = Never` with zero
+# overhead (currently `raises E` makes functions unconditionally raising).
 trait FallibleStage:
     """Base trait for runtime pipeline stages that may raise `Error`."""
 
@@ -77,6 +84,36 @@ trait FallibleStage:
             Error: If the stage fails.
         """
         ...
+
+    def run_with[E: Executor](self, mut exec: E, arg: Self.I) raises -> Self.O:
+        """Execute this stage using a pluggable `Executor`.
+
+        Default implementation wraps `self(arg)` with `exec`'s start/end hooks.
+        Composite stages (`RaisingSequence`, `RaisingParallel`, `RaisingGroup`,
+        etc.) override this to propagate `exec` into child stages.
+
+        Parameters:
+            E: Executor strategy type.
+
+        Args:
+            exec: Executor controlling concurrency and observability.
+            arg: Input argument.
+
+        Returns:
+            Computed stage result.
+
+        Raises:
+            Error: Any error raised by `self(arg)`.
+        """
+        var name = reflect[Self].name()
+        var token = exec.on_stage_start(name)
+        try:
+            var res = self(arg)
+            exec.on_stage_end(name, token)
+            return res^
+        except e:
+            exec.on_stage_end(name, token)
+            raise e^
 
 
 trait ComposableFallibleStage(FallibleStage):
@@ -225,6 +262,25 @@ struct RaisingSequence[
         var mid = self.t1[](arg)
         return self.t2[](rebind[Self.T2.I](mid))
 
+    def run_with[E: Executor](self, mut exec: E, arg: Self.I) raises -> Self.O:
+        """Execute both stages sequentially using `exec`.
+
+        Parameters:
+            E: Executor strategy type.
+
+        Args:
+            exec: Executor controlling concurrency and observability.
+            arg: Input argument.
+
+        Returns:
+            Result of `t2`.
+
+        Raises:
+            Error: If either `t1` or `t2` fails.
+        """
+        var mid = self.t1[].run_with(exec, arg)
+        return self.t2[].run_with(exec, rebind[Self.T2.I](mid))
+
 
 struct RaisingGroup[origin: ImmOrigin, //, Inner: FallibleStage](
     ComposableFallibleStage
@@ -266,6 +322,24 @@ struct RaisingGroup[origin: ImmOrigin, //, Inner: FallibleStage](
         """
         return self.inner[](arg)
 
+    def run_with[E: Executor](self, mut exec: E, arg: Self.I) raises -> Self.O:
+        """Execute the wrapped fallible stage using `exec`.
+
+        Parameters:
+            E: Executor strategy type.
+
+        Args:
+            exec: Executor controlling concurrency and observability.
+            arg: Input argument.
+
+        Returns:
+            Output of the wrapped stage.
+
+        Raises:
+            Error: If the wrapped stage fails.
+        """
+        return self.inner[].run_with(exec, arg)
+
 
 def raising_group[
     origin: ImmOrigin, //, Inner: FallibleStage
@@ -285,6 +359,20 @@ def raising_group[
     return {inner}
 
 
+@fieldwise_init
+struct _RaisingParallelCtx[
+    TasksT: AnyType,
+    InT: AnyType,
+    OutT: AnyType,
+](Copyable, Movable, TrivialRegisterPassable):
+    var tasks_ptr: Pointer[Self.TasksT, ImmUntrackedOrigin]
+    var in_ptr: Pointer[Self.InT, ImmUntrackedOrigin]
+    var out_ptr: Pointer[Self.OutT, MutUntrackedOrigin]
+    var errors_ptr: Pointer[Optional[String], MutUntrackedOrigin]
+    var starts_ptr: Pointer[Int, MutUntrackedOrigin]
+    var ends_ptr: Pointer[Int, MutUntrackedOrigin]
+
+
 struct RaisingParallel[
     origin: ImmOrigin,
     //,
@@ -292,9 +380,9 @@ struct RaisingParallel[
 ](FallibleStage):
     """Flat parallel execution of raising stages with error propagation.
 
-    Executes all branches concurrently in one `TaskGroup`, captures any branch
-    errors into per-branch slots, and raises after `tg.wait()` if any branch
-    failed.
+    Executes all branches concurrently via an `Executor`, captures any branch
+    errors into per-branch slots, destroys only initialized slots on partial
+    failure, and raises after all branches join if any branch failed.
 
     Parameters:
         origin: Combined origin of all referenced stages.
@@ -334,30 +422,68 @@ struct RaisingParallel[
             )
 
     @staticmethod
-    __async def _run_elem[
-        i: Int,
-        in_orig: ImmOrigin,
-        out_orig: MutOrigin,
-        err_orig: MutOrigin,
-    ](
-        task_ptr: Pointer[Self.elements[i], Self.origin],
-        in_ptr: Pointer[Self.I, in_orig],
-        out_ptr: Pointer[Self.O.Ts[i], out_orig],
-        err_ptr: Pointer[Optional[String], err_orig],
-    ):
-        comptime to = downcast[Self.O.Ts[i], Movable]
-        ref in_value = rebind[Self.elements[i].I](in_ptr[])
-        try:
-            out_ptr.unsafe_bitcast[to]().unsafe_write(
-                rebind_var[to](task_ptr[](in_value))
-            )
-        except e:
-            err_ptr[] = String(e)
+    def _branch_trampoline[
+        is_tracing: Bool,
+    ](branch_idx: Int, raw_ctx: OpaquePointer[MutUntrackedOrigin]):
+        var ctx = raw_ctx.unsafe_bitcast[
+            _RaisingParallelCtx[Self.Tasks, Self.I, Self.O]
+        ]()[]
+        comptime N = Self.elements.length
+        comptime for i in range(N):
+            if branch_idx == i:
+                comptime to = downcast[Self.O.Ts[i], Movable]
+                ref task_i = rebind[
+                    Pointer[Self.elements[i], origin=Self.origin]
+                ](ctx.tasks_ptr[][i])
+                ref in_val = rebind[Self.elements[i].I](ctx.in_ptr[])
+                var out_slot = Pointer(to=ctx.out_ptr[][i]).unsafe_bitcast[
+                    to
+                ]()
+                var err_slot = ctx.errors_ptr.unsafe_offset(i)
+                comptime if is_tracing:
+                    var t0 = perf_counter_ns()
+                    try:
+                        out_slot.unsafe_write(
+                            rebind_var[to](task_i[](in_val))
+                        )
+                    except e:
+                        err_slot[] = String(e)
+                    var t1 = perf_counter_ns()
+                    ctx.starts_ptr.unsafe_offset(i)[] = t0
+                    ctx.ends_ptr.unsafe_offset(i)[] = t1
+                else:
+                    try:
+                        out_slot.unsafe_write(
+                            rebind_var[to](task_i[](in_val))
+                        )
+                    except e:
+                        err_slot[] = String(e)
+                return
 
     def __call__(self, v: Self.I) raises -> Self.O:
         """Execute all branches concurrently and propagate any branch failures.
 
         Args:
+            v: Input value broadcast to all branches.
+
+        Returns:
+            Flat tuple of branch outputs if every branch succeeds.
+
+        Raises:
+            Error: The error from a single failed branch, or a combined summary
+                if multiple branches fail.
+        """
+        var exec = DefaultExecutor()
+        return self.run_with(exec, v)
+
+    def run_with[E: Executor](self, mut exec: E, v: Self.I) raises -> Self.O:
+        """Execute all branches using executor `exec` with partial-failure cleanup.
+
+        Parameters:
+            E: Executor strategy type.
+
+        Args:
+            exec: Executor controlling concurrency and observability.
             v: Input value broadcast to all branches.
 
         Returns:
@@ -378,7 +504,7 @@ struct RaisingParallel[
             ref in_val = rebind[Self.elements[0].I](v)
             try:
                 Pointer(to=_out_tp[0]).unsafe_bitcast[to]().unsafe_write(
-                    rebind_var[to](task_0[](in_val))
+                    rebind_var[to](task_0[].run_with(exec, in_val))
                 )
             except e:
                 __mlir_op.`lit.ownership.mark_destroyed`(
@@ -387,34 +513,94 @@ struct RaisingParallel[
                 raise e^
             return _out_tp^
 
-        var tg = TaskGroup()
+        comptime if not E.IS_PARALLEL:
+            comptime for i in range(N):
+                comptime to = downcast[Self.O.Ts[i], Movable]
+                ref task_i = rebind[
+                    Pointer[Self.elements[i], origin=Self.origin]
+                ](self.tasks[i])
+                ref in_value = rebind[Self.elements[i].I](v)
+                try:
+                    Pointer(to=_out_tp[i]).unsafe_bitcast[to]().unsafe_write(
+                        rebind_var[to](task_i[].run_with(exec, in_value))
+                    )
+                except e:
+                    # Destroy slots 0 .. i-1 that were already initialized.
+                    comptime for j in range(i):
+                        comptime td = downcast[Self.O.Ts[j], Deinitable]
+                        Pointer(to=_out_tp[j]).unsafe_bitcast[
+                            td
+                        ]().unsafe_deinit_pointee()
+                    __mlir_op.`lit.ownership.mark_destroyed`(
+                        __get_mvalue_as_litref(_out_tp)
+                    )
+                    raise e^
+            return _out_tp^
+
         var errors = Array[Optional[String], N](fill=None)
-        comptime last = N - 1
+        var tasks_ptr = Pointer(to=self.tasks).unsafe_origin_cast[
+            ImmUntrackedOrigin
+        ]()
+        var in_ptr = Pointer(to=v).unsafe_origin_cast[ImmUntrackedOrigin]()
+        var out_ptr = Pointer(to=_out_tp).unsafe_origin_cast[
+            MutUntrackedOrigin
+        ]()
+        var errors_ptr = errors.unsafe_ptr().unsafe_origin_cast[
+            MutUntrackedOrigin
+        ]()
 
-        var in_ptr = Pointer(to=v)
-        comptime for i in range(last):
-            ref task_i = rebind[Pointer[Self.elements[i], origin=Self.origin]](
-                self.tasks[i]
+        comptime if E.IS_TRACING:
+            var starts = Array[Int, N](fill=0)
+            var ends = Array[Int, N](fill=0)
+            var branch_ctx = _RaisingParallelCtx[Self.Tasks, Self.I, Self.O](
+                tasks_ptr=tasks_ptr,
+                in_ptr=in_ptr,
+                out_ptr=out_ptr,
+                errors_ptr=errors_ptr,
+                starts_ptr=starts.unsafe_ptr().unsafe_origin_cast[
+                    MutUntrackedOrigin
+                ](),
+                ends_ptr=ends.unsafe_ptr().unsafe_origin_cast[
+                    MutUntrackedOrigin
+                ](),
             )
-            var out_ptr = Pointer(to=_out_tp[i])
-            var err_ptr = Pointer(to=errors[i])
-            tg.create_task(Self._run_elem[i](task_i, in_ptr, out_ptr, err_ptr))
-
-        # Execute branch N-1 inline on caller thread; MUST catch before tg.wait()
-        # so spawned tasks always join before _out_tp/errors go out of scope.
-        comptime to_last = downcast[Self.O.Ts[last], Movable]
-        ref task_last = rebind[
-            Pointer[Self.elements[last], origin=Self.origin]
-        ](self.tasks[last])
-        ref in_last = rebind[Self.elements[last].I](v)
-        try:
-            Pointer(to=_out_tp[last]).unsafe_bitcast[to_last]().unsafe_write(
-                rebind_var[to_last](task_last[](in_last))
+            exec.fork_join[N, Self._branch_trampoline[True]](
+                Pointer(to=branch_ctx)
+                .unsafe_bitcast[NoneType]()
+                .unsafe_origin_cast[MutUntrackedOrigin]()
             )
-        except e:
-            errors[last] = String(e)
+            keep(branch_ctx)
+            keep(starts)
+            keep(ends)
+            comptime for i in range(N):
+                exec.record_span(
+                    reflect[Self.elements[i]].name(),
+                    starts[i],
+                    ends[i],
+                )
+        else:
+            var dummy_ts = 0
+            var dummy_ts_ptr = Pointer(to=dummy_ts).unsafe_origin_cast[
+                MutUntrackedOrigin
+            ]()
+            var branch_ctx = _RaisingParallelCtx[Self.Tasks, Self.I, Self.O](
+                tasks_ptr=tasks_ptr,
+                in_ptr=in_ptr,
+                out_ptr=out_ptr,
+                errors_ptr=errors_ptr,
+                starts_ptr=dummy_ts_ptr,
+                ends_ptr=dummy_ts_ptr,
+            )
+            exec.fork_join[N, Self._branch_trampoline[False]](
+                Pointer(to=branch_ctx)
+                .unsafe_bitcast[NoneType]()
+                .unsafe_origin_cast[MutUntrackedOrigin]()
+            )
+            keep(branch_ctx)
+            keep(dummy_ts)
 
-        tg.wait()
+        keep(self.tasks)
+        _ = Pointer(to=v)
 
         var error_count = 0
         for i in range(N):

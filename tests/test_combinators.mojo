@@ -5,6 +5,7 @@
 from std.testing import TestSuite, assert_equal, assert_true
 from std.time import sleep
 
+from mostra._internal.work_stealing import WorkStealingPool
 from mostra.executors import BoundedExecutor, SequentialExecutor, TracingExecutor
 from mostra.pipeline import Fn
 from mostra.pipeline.combinators import (
@@ -15,7 +16,7 @@ from mostra.pipeline.combinators import (
     spread,
     zip_stages,
 )
-from mostra.pipeline.compt import F, Id, Spread2, Spread3
+from mostra.pipeline.compt import F, Id, Spread
 
 
 def _inc(x: Int) -> Int:
@@ -175,16 +176,19 @@ def test_branch_routing() raises:
 
 
 def test_compt_id_and_spread() raises:
-    comptime p2 = (Id[Int] & F[_dbl]) | Spread2[_add2]
+    comptime p2 = (Id[Int] & F[_dbl]) | Spread[_add2]
     assert_equal(p2(6), 18)
     comptime c2 = p2.comptime_run[6]
     assert_equal(c2, 18)
 
-    comptime p3 = (F[_inc] & F[_dbl] & F[_neg]) | Spread3[_sum3]
+    comptime p3 = (F[_inc] & F[_dbl] & F[_neg]) | Spread[_sum3]
     assert_equal(p3(5), 11)
     comptime c3 = p3.comptime_run[5]
     assert_equal(c3, 11)
 
 
 def main() raises:
-    TestSuite.discover_tests[__functions_in_module()]().run()
+    try:
+        TestSuite.discover_tests[__functions_in_module()]().run()
+    finally:
+        WorkStealingPool.shutdown_global_pool()
