@@ -9,6 +9,7 @@ MAX are governed by the MAX License (https://www.modular.com/legal/max-license)
 and the Apache License 2.0 with LLVM Exceptions; see `NOTICE` for details.
 """
 
+from std.memory import OpaquePointer
 from max.algorithm import parallelize
 from max.gpu.host import DeviceContext
 from mostra.executors import Executor

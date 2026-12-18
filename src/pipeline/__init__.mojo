@@ -8,6 +8,7 @@ one flat `Executor.fork_join` call unless wrapped explicitly with `group(...)`.
 """
 
 from std.builtin.rebind import downcast
+from std.memory import OpaquePointer
 from std.reflection import reflect
 from std.time import perf_counter_ns
 
@@ -56,11 +57,11 @@ Parameters:
 
 comptime _concat_stage_one[
     v1: TypeList[Trait=Stage, _], v2: Stage
-] = TypeList._concat[v1.values, TypeList.of[Trait=Stage, v2].values]
+] = TypeList._Concat[v1.values, TypeList.Of[Trait=Stage, v2].values]
 
 comptime _concat_stage_many[
     v1: TypeList[Trait=Stage, _], v2: TypeList[Trait=Stage, _]
-] = TypeList._concat[v1.values, v2.values]
+] = TypeList._Concat[v1.values, v2.values]
 
 comptime _MovableStage = Stage & Movable & Deinitable
 
@@ -74,12 +75,12 @@ comptime _OwnedStageToOut[t: _MovableStage] = t.O
 
 comptime _concat_owned_one[
     v1: TypeList[Trait=_MovableStage, _], v2: _MovableStage
-] = TypeList._concat[v1.values, TypeList.of[Trait=_MovableStage, v2].values]
+] = TypeList._Concat[v1.values, TypeList.Of[Trait=_MovableStage, v2].values]
 
 comptime _concat_owned_many[
     v1: TypeList[Trait=_MovableStage, _],
     v2: TypeList[Trait=_MovableStage, _],
-] = TypeList._concat[v1.values, v2.values]
+] = TypeList._Concat[v1.values, v2.values]
 
 
 # TODO(MOCO-4470): Mojo's typed `raises E` is currently unconditionally raising
@@ -177,7 +178,7 @@ trait ComposableStage(Stage):
             A `Parallel` stage running both concurrently.
         """
         comptime assert AllSameStageInput[
-            TypeList.of[Trait=Stage, Self, Other]()
+            TypeList.Of[Trait=Stage, Self, Other]()
         ]
         return {self, other}
 
@@ -191,7 +192,7 @@ trait ComposableStage(Stage):
         out final: Parallel[
             origin=origin_of(so, po),
             *_concat_stage_many[
-                TypeList.of[Trait=Stage, Self](), other_elems
+                TypeList.Of[Trait=Stage, Self](), other_elems
             ](),
         ],
     ):
@@ -209,7 +210,7 @@ trait ComposableStage(Stage):
             A flat `Parallel` stage containing `self` followed by `other_elems`.
         """
         comptime assert AllSameStageInput[
-            _concat_stage_many[TypeList.of[Trait=Stage, Self](), other_elems]()
+            _concat_stage_many[TypeList.Of[Trait=Stage, Self](), other_elems]()
         ]
         final = uninitialized_storage[type_of(final)]()
         comptime t0 = type_of(final.tasks[0])
@@ -395,9 +396,9 @@ struct Parallel[
     """Common input type shared by all branches."""
     comptime _IS_PARALLEL: Bool = True
     """Marks `Parallel` for associative flattening."""
-    comptime ResElems = Self.elements.map[StageToOut]()
+    comptime ResElems = Self.elements.Map[StageToOut]()
     """Result types of all branches."""
-    comptime PtrElems = Self.elements.map[StageToPtr[Self.origin, _]]()
+    comptime PtrElems = Self.elements.Map[StageToPtr[Self.origin, _]]()
     """Pointer types to all branch stages."""
     comptime O = Tuple[*Self.ResElems]
     """Flat tuple output type containing each branch's result."""
@@ -832,11 +833,11 @@ struct OwnedSequence[T1: _MovableStage, T2: _MovableStage](Stage, Movable):
         *other_elems: _MovableStage
     ](deinit self, var other: OwnedParallel[*other_elems]) -> OwnedParallel[
         *_concat_owned_many[
-            TypeList.of[Trait=_MovableStage, Self](), other_elems
+            TypeList.Of[Trait=_MovableStage, Self](), other_elems
         ]()
     ] where _AllSameOwnedInput[
         _concat_owned_many[
-            TypeList.of[Trait=_MovableStage, Self](), other_elems
+            TypeList.Of[Trait=_MovableStage, Self](), other_elems
         ]()
     ]:
         """Combine this owned sequence with a right-hand `OwnedParallel`, flattening associatively.
@@ -852,7 +853,7 @@ struct OwnedSequence[T1: _MovableStage, T2: _MovableStage](Stage, Movable):
         """
         comptime Res = OwnedParallel[
             *_concat_owned_many[
-                TypeList.of[Trait=_MovableStage, Self](), other_elems
+                TypeList.Of[Trait=_MovableStage, Self](), other_elems
             ]()
         ]
         return Res(
@@ -874,7 +875,7 @@ struct OwnedParallel[*elements: _MovableStage](Stage, Movable):
     """Common input type."""
     comptime _IS_PARALLEL: Bool = True
     """Marks `OwnedParallel` for associative flattening."""
-    comptime ResElems = Self.elements.map[_OwnedStageToOut]()
+    comptime ResElems = Self.elements.Map[_OwnedStageToOut]()
     """Result types of all branches."""
     comptime O = Tuple[*Self.ResElems]
     """Flat tuple output type."""
@@ -1189,11 +1190,11 @@ struct OwnedGroup[Inner: _MovableStage](Stage, Movable):
         *other_elems: _MovableStage
     ](deinit self, var other: OwnedParallel[*other_elems]) -> OwnedParallel[
         *_concat_owned_many[
-            TypeList.of[Trait=_MovableStage, Self](), other_elems
+            TypeList.Of[Trait=_MovableStage, Self](), other_elems
         ]()
     ] where _AllSameOwnedInput[
         _concat_owned_many[
-            TypeList.of[Trait=_MovableStage, Self](), other_elems
+            TypeList.Of[Trait=_MovableStage, Self](), other_elems
         ]()
     ]:
         """Combine this opaque owned group with a right-hand `OwnedParallel`.
@@ -1209,7 +1210,7 @@ struct OwnedGroup[Inner: _MovableStage](Stage, Movable):
         """
         comptime Res = OwnedParallel[
             *_concat_owned_many[
-                TypeList.of[Trait=_MovableStage, Self](), other_elems
+                TypeList.Of[Trait=_MovableStage, Self](), other_elems
             ]()
         ]
         return Res(
@@ -1309,11 +1310,11 @@ struct Owned[Inner: _MovableStage](Stage, Movable):
         *other_elems: _MovableStage
     ](deinit self, var other: OwnedParallel[*other_elems]) -> OwnedParallel[
         *_concat_owned_many[
-            TypeList.of[Trait=_MovableStage, Self.Inner](), other_elems
+            TypeList.Of[Trait=_MovableStage, Self.Inner](), other_elems
         ]()
     ] where _AllSameOwnedInput[
         _concat_owned_many[
-            TypeList.of[Trait=_MovableStage, Self.Inner](), other_elems
+            TypeList.Of[Trait=_MovableStage, Self.Inner](), other_elems
         ]()
     ]:
         """Combine this owned stage with a right-hand `OwnedParallel`, flattening associatively.
@@ -1329,7 +1330,7 @@ struct Owned[Inner: _MovableStage](Stage, Movable):
         """
         comptime Res = OwnedParallel[
             *_concat_owned_many[
-                TypeList.of[Trait=_MovableStage, Self.Inner](), other_elems
+                TypeList.Of[Trait=_MovableStage, Self.Inner](), other_elems
             ]()
         ]
         return Res(

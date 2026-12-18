@@ -21,6 +21,7 @@ from std.math import max, min
 from std.memory import (
     Allocation,
     Layout,
+    OpaquePointer,
     OwnedPointer,
     ThinAllocation,
     alloc,

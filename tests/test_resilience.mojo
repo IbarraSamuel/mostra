@@ -2,6 +2,7 @@
 
 from std.atomic import Atomic, Ordering
 from std.benchmark import keep
+from std.memory import OpaquePointer
 from std.testing import (
     TestSuite,
     assert_equal,

@@ -22,7 +22,7 @@ from mostra._internal.work_stealing import (
 from std.atomic import Atomic, Ordering
 from std.benchmark import keep
 from std.collections import MutSpan, Span
-from std.memory import Allocation, Layout, alloc, dealloc
+from std.memory import Allocation, Layout, OpaquePointer, alloc, dealloc
 from std.os.env import setenv
 from std.testing import (
     TestSuite,

@@ -8,6 +8,7 @@ Run via:
 """
 
 from std.benchmark import keep
+from std.memory import OpaquePointer
 from std.testing import assert_equal, assert_true
 from std.time import perf_counter_ns, sleep
 

@@ -15,6 +15,7 @@ from std.algorithm import vectorize
 from std.benchmark import keep
 from std.collections import ImmSpan, MutSpan, Span
 from std.math import ceildiv
+from std.memory import OpaquePointer
 from std.reflection import reflect
 from std.sys.info import simd_width_of
 

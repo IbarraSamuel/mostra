@@ -136,13 +136,13 @@ def fast_sigmoid():
 def clamp_unit():
     """
     def clamp_unit(
-        in_ptr: UnsafePointer[Float64, ImmutAnyOrigin],
-        out_ptr: UnsafePointer[Float64, MutAnyOrigin],
+        in_ptr: Pointer[Float64, ImmUnsafeUntrackedOrigin],
+        out_ptr: Pointer[Float64, MutUnsafeUntrackedOrigin],
         length: Int64,
     ):
         for i in range(Int(length)):
-            var v = in_ptr[i]
-            out_ptr[i] = min(max(v, 0.0), 1.0)
+            var v = in_ptr[unsafe_offset=i]
+            out_ptr[unsafe_offset=i] = min(max(v, 0.0), 1.0)
     """
 
 # 3. Direct call from a string or .mojo file path
@@ -260,7 +260,8 @@ schema_cap, array_cap = out.__arrow_c_array__()
 #### Built-In CPU SIMD & GPU Arrow Stages
 
 - **CPU SIMD + multi-core**: `native_arrow_float_linear(scale, bias)`, `native_arrow_float_poly(c0, c1, c2)`, and `native_arrow_int_linear(scale, bias)`. Consecutive stages fused across `|` execute in a single cache-tiled (`4096`-element) `std.algorithm.vectorize` pass across Mojo's `WorkStealingPool` (parallelizing above 16,384 elements) with zero intermediate buffers.
-- **GPU-accelerated (`[max]` extra)**: `gpu_arrow_float_linear(scale, bias)`, `gpu_arrow_float_poly(c0, c1, c2)`, and `gpu_arrow_int_linear(scale, bias)` (or pass `use_gpu=True` to `native_arrow_*`).
+- **GPU-accelerated (`[max]` extra / `max-core`)**: `gpu_arrow_float_linear(scale, bias)`, `gpu_arrow_float_poly(c0, c1, c2)`, and `gpu_arrow_int_linear(scale, bias)` (or pass `use_gpu=True` to `native_arrow_*`).
+  - Prebuilt PyPI CPU wheels stay MAX-free and automatically load GPU support on demand when `mostra[max]` / `max-core` is installed: Mostra compiles a dual-ABI GPU plugin once for the host accelerator, caches it under `~/.cache/mostra/gpu/` (or `$MOSTRA_CACHE_DIR/gpu/`), and registers its callbacks via a `mostra.gpu_backend.v1` `PyCapsule`.
   - Uses a **mutex-cached `DeviceContext`** and **pooled `DeviceBuffer`s** (`create_sub_buffer(0, n)`) so steady-state calls avoid repeated context initialization and device allocations.
   - Consecutive GPU float stages chained with `|` fuse into a **single GPU kernel launch** with bulk host↔device DMA (one upload, one download), **device-resident DLPack fast paths**, and **`DeviceGraph` replay** on CUDA/HIP backends.
 

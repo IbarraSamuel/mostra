@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-12-18
+
+### Changed
+- **Updated to stable Mojo `1.3.0` and MAX `26.8.0` with exact version pins**: Pinned `mojo-compiler==1.3.0`, `mojo==1.3.0`, and `max-core==26.8.0` across `pyproject.toml`, `uv.lock`, `pixi.lock`, and CI/release workflows; removed nightly index and `--prerelease=allow` requirements so `pip install mostra` and `pip install "mostra[max]"` resolve directly from PyPI and Pixi resolves from stable `https://prefix.dev/max`.
+- **Mojo `1.3.0` stdlib compatibility**: Migrated removed `TypeList._concat` to `TypeList._Concat`, updated deprecated `TypeList` helpers (`Of`, `Map`, `Tabulate`), and added explicit `from std.memory import OpaquePointer` / `MutOpaquePointer` imports across `src/`, `extras/`, `python/src/interop/`, `examples/`, and `tests/` for warning-free compilation.
+- **Documentation updates**: Updated `README.md`, `python/README.md`, `docs/python-hybrid-async-streaming.md` (Mojo `1.3.0` `Pointer` + `unsafe_offset=` in `@mojo_task(kind="arrow_float64")` and dynamic GPU plugin docs), `docs/executors-and-introspection.md`, `DESIGN.md`, and `NOTICE`.
+
 ## [0.2.1] - 2026-12-03
 
 ### Added
@@ -51,7 +58,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Arrow C Data Interface columnar support and optional MAX GPU stage execution.
 - Portable Hatchling wheel build hook (`mojo_mostra.so`) and GitHub Actions CI/CD workflows for PyPI Trusted Publishing and GitHub Releases.
 
-[Unreleased]: https://github.com/IbarraSamuel/mostra/compare/v0.2.1...HEAD
+[Unreleased]: https://github.com/IbarraSamuel/mostra/compare/v1.3.0...HEAD
+[1.3.0]: https://github.com/IbarraSamuel/mostra/compare/v0.2.1...v1.3.0
 [0.2.1]: https://github.com/IbarraSamuel/mostra/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/IbarraSamuel/mostra/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/IbarraSamuel/mostra/releases/tag/v0.1.0

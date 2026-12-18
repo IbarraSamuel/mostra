@@ -10,6 +10,7 @@ from std.algorithm import vectorize
 from std.atomic import Atomic, Ordering
 from std.benchmark import keep
 from std.math import ceildiv, max, min
+from std.memory import OpaquePointer
 from std.sys.info import simd_width_of
 
 from .._internal.work_stealing import WorkStealingPool

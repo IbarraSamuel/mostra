@@ -9,13 +9,13 @@ Modular Platform (Mojo & Optional MAX SDK)
 
 Mostra is built with Mojo and optionally integrates with Modular's MAX SDK
 (`mostra[max]` extra / `pixi -e max`, `extras/max_backend.mojo`, and
-`python/src/interop/python_gpu_interop.mojo`).
+`python/src/interop/python_gpu_{backend,interop,plugin}.mojo`).
 
 - Mojo (`mojo-compiler`, `mojo`, and the Mojo standard library):
   Copyright Modular Inc. Licensed under the Apache License, Version 2.0 with
   LLVM Exceptions (https://llvm.org/LICENSE.txt).
 
-- MAX (`max`, optional dependency for GPU acceleration and `MaxDeviceExecutor`):
+- MAX (`max-core` / `max`, optional dependency for GPU acceleration and `MaxDeviceExecutor`):
   Copyright Modular Inc., a Qualcomm Company. Portions of the MAX SDK and its
   binary distributions are licensed under the MAX License
   (https://www.modular.com/legal/max-license); the remainder of the open-source

@@ -6,6 +6,7 @@ active `Executor`.
 """
 
 from std.benchmark import keep
+from std.memory import OpaquePointer
 from std.reflection import reflect
 from std.time import perf_counter_ns
 
@@ -15,11 +16,11 @@ comptime _MovableMut = _MutCall & Movable & Deinitable
 
 comptime _concat_mut_one[
     v1: TypeList[Trait=_MovableMut, _], v2: _MovableMut
-] = TypeList._concat[v1.values, TypeList.of[Trait=_MovableMut, v2].values]
+] = TypeList._Concat[v1.values, TypeList.Of[Trait=_MovableMut, v2].values]
 
 comptime _concat_mut_many[
     v1: TypeList[Trait=_MovableMut, _], v2: TypeList[Trait=_MovableMut, _]
-] = TypeList._concat[v1.values, v2.values]
+] = TypeList._Concat[v1.values, v2.values]
 
 
 trait _MutCall:
@@ -132,7 +133,7 @@ trait MutStage(_MutCall):
         s: MutOrigin, //, *other_ts: _MovableMut
     ](ref[s] self, var other: Parallel[*other_ts]) -> Parallel[
         *_concat_mut_many[
-            TypeList.of[Trait=_MovableMut, _MutTaskRef[origin=s, Self]](),
+            TypeList.Of[Trait=_MovableMut, _MutTaskRef[origin=s, Self]](),
             other_ts,
         ]()
     ]:
@@ -150,7 +151,7 @@ trait MutStage(_MutCall):
         """
         comptime Res = Parallel[
             *_concat_mut_many[
-                TypeList.of[Trait=_MovableMut, _MutTaskRef[origin=s, Self]](),
+                TypeList.Of[Trait=_MovableMut, _MutTaskRef[origin=s, Self]](),
                 other_ts,
             ]()
         ]
@@ -289,7 +290,7 @@ struct Series[*Ts: _MovableMut](_MutCall, Movable):
     def __and__[
         *other_ts: _MovableMut
     ](deinit self, var other: Parallel[*other_ts]) -> Parallel[
-        *_concat_mut_many[TypeList.of[Trait=_MovableMut, Self](), other_ts]()
+        *_concat_mut_many[TypeList.Of[Trait=_MovableMut, Self](), other_ts]()
     ]:
         """Run this sequential pipeline alongside a `Parallel` group in one parallel barrier.
 
@@ -304,7 +305,7 @@ struct Series[*Ts: _MovableMut](_MutCall, Movable):
         """
         comptime Res = Parallel[
             *_concat_mut_many[
-                TypeList.of[Trait=_MovableMut, Self](), other_ts
+                TypeList.Of[Trait=_MovableMut, Self](), other_ts
             ]()
         ]
         return Res(

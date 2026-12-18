@@ -1,6 +1,7 @@
 """Comprehensive edge-case tests across all Mostra v2 Mojo modules."""
 
 from std.atomic import Atomic, Ordering
+from std.memory import OpaquePointer
 from std.testing import TestSuite, assert_equal, assert_raises, assert_true
 from std.time import monotonic, perf_counter_ns, sleep
 from std.utils.numerics import inf, nan

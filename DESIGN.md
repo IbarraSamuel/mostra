@@ -33,7 +33,7 @@ Mostra v2 unifies every Mojo and Python execution engine behind three compositio
 Every stage trait (`Stage`, `FnTrait`, `AsyncFnTrait`, `FallibleStage`, `_MutCall`, `_AsyncMutCall`) defines `comptime _IS_PARALLEL: Bool = False`, overridden to `True` only on the flat variadic `Parallel` struct. Composition traits provide specialized `__and__` overloads:
 
 1. `Stage & Stage -> Parallel[S1, S2]`
-2. `Stage & Parallel[*R] -> Parallel[S1, *R]` (via `TypeList._concat`)
+2. `Stage & Parallel[*R] -> Parallel[S1, *R]` (via `TypeList._Concat`)
 3. `Parallel[*L] & Stage -> Parallel[*L, S2]`
 4. `Parallel[*L] & Parallel[*R] -> Parallel[*L, *R]`
 
@@ -81,13 +81,16 @@ mostra/
 ├── extras/                            # Optional MAX-dependent Mojo modules (kept outside std-only src/)
 │   ├── __init__.mojo
 │   └── max_backend.mojo               # MaxDeviceExecutor backed by max.gpu.host.DeviceContext.CPU & max.algorithm.parallelize
-├── hatch_build.py                     # Hatch build hook compiling python_cpu_interop.mojo (or python_gpu_interop.mojo when max is installed)
+├── hatch_build.py                     # Hatch build hook compiling python_cpu_interop.mojo (or python_gpu_interop.mojo when max is installed) and bundling _gpu_src for on-demand GPU plugins
 ├── python/                            # Python package (`mostra`)
 │   └── src/
 │       ├── interop/
 │       │   ├── python_cpu_interop.mojo # Thin CPU-only entrypoint forwarding to mostra.interop.python_interop
-│       │   └── python_gpu_interop.mojo # Optional MAX GPU entrypoint registering cached DeviceContext GPU kernels & DeviceGraph cache
+│       │   ├── python_gpu_backend.mojo # Shared MAX GPU kernels, cached DeviceContext, pooled DeviceBuffers, and DeviceGraph cache
+│       │   ├── python_gpu_interop.mojo # Optional MAX GPU entrypoint statically registering python_gpu_backend callbacks
+│       │   └── python_gpu_plugin.mojo  # Standalone dual-ABI MAX GPU plugin exporting a mostra.gpu_backend.v1 PyCapsule
 │       └── mostra/
+│           ├── _gpu_plugin.py         # On-demand cached loader compiling & registering python_gpu_plugin.mojo when max-core is installed
 │           ├── graph.py               # Combinable, Task, FnTask, GroupedTask, SerTaskGroup, ParTaskGroup
 │           ├── combinators.py         # identity, select, spread, zip_tasks, map_task, branch, retry, fallback, timeout
 │           ├── introspect.py          # GraphStats, to_mermaid, to_dot, SequentialExecutor, TracingExecutor
@@ -239,7 +242,7 @@ For columnar workloads:
 
 - **PEP 3118 & DLPack Zero-Copy (`_py_buffer_dlpack.mojo`, `native.py`)**: `ArrowArray` / `ArrowBuffer` export and consume both PEP 3118 (`__buffer__` / `bf_getbuffer` / `bf_releasebuffer`) and DLPack v0.8/v1.0 (`__dlpack__` / `__dlpack_device__` PyCapsules) alongside Apache Arrow C Data Interface (`__arrow_c_array__`).
 - **Tile-Fused Arrow SIMD (`_py_arrow_simd.mojo`)**: Contiguous `Float64`, `Float32`, and `Int64` chains evaluate in single-pass, cache-tiled (`_ARROW_TILE_SIZE = 4096`) `std.algorithm.vectorize` loops, dispatching across `WorkStealingPool` above `_ARROW_PAR_THRESHOLD = 16384` elements with zero intermediate buffer copies.
-- **Cached GPU Execution (`python_gpu_interop.mojo`)**: Uses a mutex-cached `DeviceContext`, pooled `DeviceBuffer`s (`create_sub_buffer(0, n)`), bulk host↔device DMA, single-kernel fused chains (`_run_gpu_arrow_float_chain`), device-resident DLPack fast paths, and CUDA/HIP `DeviceGraph` replay.
+- **Cached GPU Execution (`python_gpu_backend.mojo`, `python_gpu_plugin.mojo`, `_gpu_plugin.py`)**: Uses a mutex-cached `DeviceContext`, pooled `DeviceBuffer`s (`create_sub_buffer(0, n)`), bulk host↔device DMA, single-kernel fused chains (`_run_gpu_arrow_float_chain`), device-resident DLPack fast paths, and CUDA/HIP `DeviceGraph` replay. Prebuilt CPU wheels auto-compile and cache `python_gpu_plugin.mojo` under `~/.cache/mostra/gpu/` (or `$MOSTRA_CACHE_DIR/gpu/`) when `mostra[max]` / `max-core` is installed, registering its C-ABI callbacks via a `mostra.gpu_backend.v1` `PyCapsule`.
 - **On-Demand Mojo JIT (`python/src/mostra/jit.py`)**: `compile_mojo_stage` and `@mojo_task` compile inline Mojo scalar or Arrow kernels to cached dual-ABI (`Py_MOD_GIL_NOT_USED`) shared libraries exporting `"mostra.native_stage.v1"` PyCapsules.
 
 ---

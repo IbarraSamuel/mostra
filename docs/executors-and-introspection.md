@@ -98,6 +98,7 @@ def main():
 Implement the `Executor` trait in `mostra.executors` to build custom telemetry, logging, or concurrency policies:
 
 ```mojo
+from std.memory import OpaquePointer
 from mostra.executors import Executor
 
 struct CountingExecutor(Executor, Movable):

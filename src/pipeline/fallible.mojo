@@ -9,6 +9,7 @@ Enables Mojo stages that can `raises` to compose cleanly via `|` and `&`:
 
 from std.benchmark import keep
 from std.builtin.rebind import downcast
+from std.memory import OpaquePointer
 from std.reflection import reflect
 from std.time import perf_counter_ns
 
@@ -51,11 +52,11 @@ Parameters:
 
 comptime _concat_fallible_one[
     v1: TypeList[Trait=FallibleStage, _], v2: FallibleStage
-] = TypeList._concat[v1.values, TypeList.of[Trait=FallibleStage, v2].values]
+] = TypeList._Concat[v1.values, TypeList.Of[Trait=FallibleStage, v2].values]
 
 comptime _concat_fallible_many[
     v1: TypeList[Trait=FallibleStage, _], v2: TypeList[Trait=FallibleStage, _]
-] = TypeList._concat[v1.values, v2.values]
+] = TypeList._Concat[v1.values, v2.values]
 
 
 # TODO(MOCO-4470): Keep `FallibleStage` separate from `Stage` until Mojo's
@@ -163,7 +164,7 @@ trait ComposableFallibleStage(FallibleStage):
             A `RaisingParallel` executing both concurrently.
         """
         comptime assert AllSameFallibleInput[
-            TypeList.of[Trait=FallibleStage, Self, Other]()
+            TypeList.Of[Trait=FallibleStage, Self, Other]()
         ]
         return {self, other}
 
@@ -177,7 +178,7 @@ trait ComposableFallibleStage(FallibleStage):
         out final: RaisingParallel[
             origin=origin_of(so, po),
             *_concat_fallible_many[
-                TypeList.of[Trait=FallibleStage, Self](), other_elems
+                TypeList.Of[Trait=FallibleStage, Self](), other_elems
             ](),
         ],
     ):
@@ -196,7 +197,7 @@ trait ComposableFallibleStage(FallibleStage):
         """
         comptime assert AllSameFallibleInput[
             _concat_fallible_many[
-                TypeList.of[Trait=FallibleStage, Self](), other_elems
+                TypeList.Of[Trait=FallibleStage, Self](), other_elems
             ]()
         ]
         final = uninitialized_storage[type_of(final)]()
@@ -393,9 +394,9 @@ struct RaisingParallel[
     """Common input type."""
     comptime _IS_PARALLEL: Bool = True
     """Marks `RaisingParallel` for associative flattening."""
-    comptime ResElems = Self.elements.map[FallibleToOut]()
+    comptime ResElems = Self.elements.Map[FallibleToOut]()
     """Result types of all branches."""
-    comptime PtrElems = Self.elements.map[FallibleToPtr[Self.origin, _]]()
+    comptime PtrElems = Self.elements.Map[FallibleToPtr[Self.origin, _]]()
     """Pointer types to all branch stages."""
     comptime O = Tuple[*Self.ResElems]
     """Flat tuple output type."""

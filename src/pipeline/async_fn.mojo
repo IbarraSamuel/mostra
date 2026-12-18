@@ -28,11 +28,11 @@ Parameters:
 
 comptime _concat_async_one[
     v1: TypeList[Trait=AsyncFnTrait, _], v2: AsyncFnTrait
-] = TypeList._concat[v1.values, TypeList.of[Trait=AsyncFnTrait, v2].values]
+] = TypeList._Concat[v1.values, TypeList.Of[Trait=AsyncFnTrait, v2].values]
 
 comptime _concat_async_many[
     v1: TypeList[Trait=AsyncFnTrait, _], v2: TypeList[Trait=AsyncFnTrait, _]
-] = TypeList._concat[v1.values, v2.values]
+] = TypeList._Concat[v1.values, v2.values]
 
 
 trait AsyncFnTrait(Movable, TrivialRegisterPassable):
@@ -88,7 +88,7 @@ __async def _run_async_fn_task[
     out_origin: MutOrigin,
 ](
     in_ptr: Pointer[fns[0].I, in_origin],
-    out_ptr: Pointer[Tuple[*fns.map[AsyncFnToOut]()].Ts[ci], out_origin],
+    out_ptr: Pointer[Tuple[*fns.Map[AsyncFnToOut]()].Ts[ci], out_origin],
 ):
     var rebound_in = Pointer(to=rebind[fns[ci].I](in_ptr[]))
     var rebound_out = out_ptr.unsafe_bitcast[fns[ci].O]()
@@ -101,7 +101,7 @@ __async def _par_fns_into[
     out_orig: MutOrigin,
 ](
     in_ptr: Pointer[fns[0].I, in_orig],
-    out_ptr: Pointer[Tuple[*fns.map[AsyncFnToOut]()], out_orig],
+    out_ptr: Pointer[Tuple[*fns.Map[AsyncFnToOut]()], out_orig],
 ) where AllSameAsyncInput[fns]:
     comptime N = fns.length
     comptime if N == 1:
@@ -126,7 +126,7 @@ __async def _par_fns_into[
 
 def par_fns[
     *fns: AsyncFnTrait
-](val: fns[0].I) -> Tuple[*fns.map[AsyncFnToOut]()] where AllSameAsyncInput[
+](val: fns[0].I) -> Tuple[*fns.Map[AsyncFnToOut]()] where AllSameAsyncInput[
     fns
 ]:
     """Execute multiple async stages concurrently in a single `TaskGroup`.
@@ -140,7 +140,7 @@ def par_fns[
     Returns:
         Flat tuple containing each stage's result in stage order.
     """
-    var o = uninitialized_storage[Tuple[*fns.map[AsyncFnToOut]()]]()
+    var o = uninitialized_storage[Tuple[*fns.Map[AsyncFnToOut]()]]()
     run_coro(_par_fns_into[*fns](Pointer(to=val), Pointer(to=o)))
     return o^
 
@@ -334,11 +334,11 @@ struct AsyncFn[
         *other_fns: AsyncFnTrait
     ](self, other: AsyncParallel[*other_fns]) -> AsyncParallel[
         *_concat_async_many[
-            TypeList.of[Trait=AsyncFnTrait, Self](), other_fns
+            TypeList.Of[Trait=AsyncFnTrait, Self](), other_fns
         ]()
     ] where AllSameAsyncInput[other_fns] and AllSameAsyncInput[
         _concat_async_many[
-            TypeList.of[Trait=AsyncFnTrait, Self](), other_fns
+            TypeList.Of[Trait=AsyncFnTrait, Self](), other_fns
         ]()
     ]:
         """Combine this function with a parallel group, flattening associatively.
@@ -472,11 +472,11 @@ struct SyncAdapter[
         *other_fns: AsyncFnTrait
     ](self, other: AsyncParallel[*other_fns]) -> AsyncParallel[
         *_concat_async_many[
-            TypeList.of[Trait=AsyncFnTrait, Self](), other_fns
+            TypeList.Of[Trait=AsyncFnTrait, Self](), other_fns
         ]()
     ] where AllSameAsyncInput[other_fns] and AllSameAsyncInput[
         _concat_async_many[
-            TypeList.of[Trait=AsyncFnTrait, Self](), other_fns
+            TypeList.Of[Trait=AsyncFnTrait, Self](), other_fns
         ]()
     ]:
         """Combine this stage with a parallel group, flattening associatively.
@@ -600,11 +600,11 @@ struct AsyncGroup[Inner: AsyncFnTrait](AsyncFnTrait, TrivialRegisterPassable):
         *other_fns: AsyncFnTrait
     ](self, other: AsyncParallel[*other_fns]) -> AsyncParallel[
         *_concat_async_many[
-            TypeList.of[Trait=AsyncFnTrait, Self](), other_fns
+            TypeList.Of[Trait=AsyncFnTrait, Self](), other_fns
         ]()
     ] where AllSameAsyncInput[other_fns] and AllSameAsyncInput[
         _concat_async_many[
-            TypeList.of[Trait=AsyncFnTrait, Self](), other_fns
+            TypeList.Of[Trait=AsyncFnTrait, Self](), other_fns
         ]()
     ]:
         """Combine this opaque group with a right-hand `AsyncParallel` group.
@@ -735,11 +735,11 @@ struct AsyncSequence[T1: AsyncFnTrait, T2: AsyncFnTrait](
         *other_fns: AsyncFnTrait
     ](self, other: AsyncParallel[*other_fns]) -> AsyncParallel[
         *_concat_async_many[
-            TypeList.of[Trait=AsyncFnTrait, Self](), other_fns
+            TypeList.Of[Trait=AsyncFnTrait, Self](), other_fns
         ]()
     ] where AllSameAsyncInput[other_fns] and AllSameAsyncInput[
         _concat_async_many[
-            TypeList.of[Trait=AsyncFnTrait, Self](), other_fns
+            TypeList.Of[Trait=AsyncFnTrait, Self](), other_fns
         ]()
     ]:
         """Combine this sequence with a parallel group, flattening associatively.
@@ -771,7 +771,7 @@ struct AsyncParallel[*fns: AsyncFnTrait](
 
     comptime I = Self.fns[0].I
     """Common input type."""
-    comptime O = Tuple[*Self.fns.map[AsyncFnToOut]()]
+    comptime O = Tuple[*Self.fns.Map[AsyncFnToOut]()]
     """Flat tuple output type."""
     comptime _IS_PARALLEL: Bool = True
     """Marks `AsyncParallel` for associative flattening."""

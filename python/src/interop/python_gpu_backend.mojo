@@ -11,7 +11,15 @@ from std.benchmark import keep
 from std.builtin.device_passable import DevicePassable, DeviceTypeEncoder
 from std.ffi import _Global
 from std.math import ceildiv, max, min
-from std.memory import Layout, ThinAllocation, alloc, dealloc, unsafe_destroy_n
+from std.memory import (
+    Layout,
+    MutOpaquePointer,
+    OpaquePointer,
+    ThinAllocation,
+    alloc,
+    dealloc,
+    unsafe_destroy_n,
+)
 from std.sys import has_accelerator
 from std.sys.info import CompilationTarget, simd_width_of
 from std.utils.static_tuple import StaticTuple

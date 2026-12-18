@@ -12,6 +12,7 @@ All pipelines built with `F[fn]`, `Unit[fn]`, `Id[T]`, `Spread[fn]`, `group`,
 from std.benchmark import keep
 from std.builtin.rebind import downcast
 from std.builtin.variadics import _create_dynamic_pack
+from std.memory import OpaquePointer
 from std.os import abort
 from std.reflection import get_function_name, reflect
 from std.time import perf_counter_ns
@@ -48,7 +49,7 @@ Parameters:
 
 comptime _PickFn[fns: TypeList[Trait=FnTrait, _], Idx: Int]: FnTrait = fns[Idx]
 
-comptime AllPipeable[fns: TypeList[Trait=FnTrait, _]] = TypeList.tabulate[
+comptime AllPipeable[fns: TypeList[Trait=FnTrait, _]] = TypeList.Tabulate[
     fns.length - 1, _PickFn[fns, _]
 ].reduce_idx[True, FnsArePipeable[fns, ...]]
 """Check whether every adjacent pair in a stage list can be piped.
@@ -68,11 +69,11 @@ Parameters:
 
 comptime _concat_one[
     v1: TypeList[Trait=FnTrait, _], v2: FnTrait
-] = TypeList._concat[v1.values, TypeList.of[Trait=FnTrait, v2].values]
+] = TypeList._Concat[v1.values, TypeList.Of[Trait=FnTrait, v2].values]
 
 comptime _concat_many[
     v1: TypeList[Trait=FnTrait, _], v2: TypeList[Trait=FnTrait, _]
-] = TypeList._concat[v1.values, v2.values]
+] = TypeList._Concat[v1.values, v2.values]
 
 comptime _SumStageCount[
     Prev: Int, Elem: FnTrait, Idx: Int
@@ -329,7 +330,7 @@ def _compt_branch_trampoline[
     tracing: Bool,
     *fns: FnTrait,
 ](idx: Int, raw_ctx: OpaquePointer[MutUntrackedOrigin]):
-    comptime ResTuple = Tuple[*fns.map[FnToOut]()]
+    comptime ResTuple = Tuple[*fns.Map[FnToOut]()]
     var cptr = raw_ctx.unsafe_bitcast[
         _ComptForkCtx[
             fns[0].I,
@@ -361,7 +362,7 @@ def _compt_branch_trampoline[
 
 def par_exec[
     *fns: FnTrait
-](val: fns[0].I) -> Tuple[*fns.map[FnToOut]()] where AllSameInput[fns]:
+](val: fns[0].I) -> Tuple[*fns.Map[FnToOut]()] where AllSameInput[fns]:
     """Execute multiple compile-time stages concurrently using `DefaultExecutor`.
 
     Parameters:
@@ -380,7 +381,7 @@ def par_exec[
 @always_inline
 def par_exec_sequential[
     *fns: FnTrait
-](val: fns[0].I) -> Tuple[*fns.map[FnToOut]()] where AllSameInput[fns]:
+](val: fns[0].I) -> Tuple[*fns.Map[FnToOut]()] where AllSameInput[fns]:
     """Execute multiple compile-time stages sequentially into a flat tuple.
 
     Safe to call during compile-time evaluation (`comptime_run`) because it
@@ -395,9 +396,9 @@ def par_exec_sequential[
     Returns:
         Flat tuple containing each stage's result in stage order.
     """
-    var o = uninitialized_storage[Tuple[*fns.map[FnToOut]()]]()
+    var o = uninitialized_storage[Tuple[*fns.Map[FnToOut]()]]()
     comptime for ci in range(fns.length):
-        comptime to = downcast[Tuple[*fns.map[FnToOut]()].Ts[ci], Movable]
+        comptime to = downcast[Tuple[*fns.Map[FnToOut]()].Ts[ci], Movable]
         ref inp = rebind[fns[ci].I](val)
         Pointer(to=o[ci]).unsafe_bitcast[to]().unsafe_write(
             rebind_var[to](fns[ci].run_sequential(inp))
@@ -407,7 +408,7 @@ def par_exec_sequential[
 
 def par_exec_with[
     E: Executor, *fns: FnTrait
-](mut exec: E, val: fns[0].I) -> Tuple[*fns.map[FnToOut]()] where AllSameInput[
+](mut exec: E, val: fns[0].I) -> Tuple[*fns.Map[FnToOut]()] where AllSameInput[
     fns
 ]:
     """Execute multiple compile-time stages using a pluggable `Executor`.
@@ -423,11 +424,11 @@ def par_exec_with[
     Returns:
         Flat tuple containing each stage's result in stage order.
     """
-    var o = uninitialized_storage[Tuple[*fns.map[FnToOut]()]]()
+    var o = uninitialized_storage[Tuple[*fns.Map[FnToOut]()]]()
     comptime N = fns.length
     comptime if not E.IS_PARALLEL:
         comptime for ci in range(N):
-            comptime to = downcast[Tuple[*fns.map[FnToOut]()].Ts[ci], Movable]
+            comptime to = downcast[Tuple[*fns.Map[FnToOut]()].Ts[ci], Movable]
             ref inp = rebind[fns[ci].I](val)
             Pointer(to=o[ci]).unsafe_bitcast[to]().unsafe_write(
                 rebind_var[to](fns[ci].run_with(exec, inp))
@@ -619,7 +620,7 @@ def _call_pack1[
     Func: def(*args: *ArgTypes) thin -> Out,
 ](val: Tuple[*ArgTypes]) -> Out where ArgTypes.length == 1:
     comptime F1 = def(
-        *args: *TypeList.of[Trait=Movable & Deinitable, ArgTypes[0]]()
+        *args: *TypeList.Of[Trait=Movable & Deinitable, ArgTypes[0]]()
     ) thin -> Out
     return rebind[F1](Func)(val[0])
 
@@ -632,7 +633,7 @@ def _call_pack2[
     Func: def(*args: *ArgTypes) thin -> Out,
 ](val: Tuple[*ArgTypes]) -> Out where ArgTypes.length == 2:
     comptime F2 = def(
-        *args: *TypeList.of[
+        *args: *TypeList.Of[
             Trait=Movable & Deinitable, ArgTypes[0], ArgTypes[1]
         ]()
     ) thin -> Out
@@ -647,7 +648,7 @@ def _call_pack3[
     Func: def(*args: *ArgTypes) thin -> Out,
 ](val: Tuple[*ArgTypes]) -> Out where ArgTypes.length == 3:
     comptime F3 = def(
-        *args: *TypeList.of[
+        *args: *TypeList.Of[
             Trait=Movable & Deinitable, ArgTypes[0], ArgTypes[1], ArgTypes[2]
         ]()
     ) thin -> Out
@@ -662,7 +663,7 @@ def _call_pack4[
     Func: def(*args: *ArgTypes) thin -> Out,
 ](val: Tuple[*ArgTypes]) -> Out where ArgTypes.length == 4:
     comptime F4 = def(
-        *args: *TypeList.of[
+        *args: *TypeList.Of[
             Trait=Movable & Deinitable,
             ArgTypes[0],
             ArgTypes[1],
@@ -681,7 +682,7 @@ def _call_pack5[
     Func: def(*args: *ArgTypes) thin -> Out,
 ](val: Tuple[*ArgTypes]) -> Out where ArgTypes.length == 5:
     comptime F5 = def(
-        *args: *TypeList.of[
+        *args: *TypeList.Of[
             Trait=Movable & Deinitable,
             ArgTypes[0],
             ArgTypes[1],
@@ -701,7 +702,7 @@ def _call_pack6[
     Func: def(*args: *ArgTypes) thin -> Out,
 ](val: Tuple[*ArgTypes]) -> Out where ArgTypes.length == 6:
     comptime F6 = def(
-        *args: *TypeList.of[
+        *args: *TypeList.Of[
             Trait=Movable & Deinitable,
             ArgTypes[0],
             ArgTypes[1],
@@ -722,7 +723,7 @@ def _call_pack7[
     Func: def(*args: *ArgTypes) thin -> Out,
 ](val: Tuple[*ArgTypes]) -> Out where ArgTypes.length == 7:
     comptime F7 = def(
-        *args: *TypeList.of[
+        *args: *TypeList.Of[
             Trait=Movable & Deinitable,
             ArgTypes[0],
             ArgTypes[1],
@@ -746,7 +747,7 @@ def _call_pack8[
     Func: def(*args: *ArgTypes) thin -> Out,
 ](val: Tuple[*ArgTypes]) -> Out where ArgTypes.length == 8:
     comptime F8 = def(
-        *args: *TypeList.of[
+        *args: *TypeList.Of[
             Trait=Movable & Deinitable,
             ArgTypes[0],
             ArgTypes[1],
@@ -993,9 +994,9 @@ struct Function[
     def __and__[
         *other_fns: FnTrait
     ](self, other: Parallel[*other_fns]) -> Parallel[
-        *_concat_many[TypeList.of[Trait=FnTrait, Self](), other_fns]()
+        *_concat_many[TypeList.Of[Trait=FnTrait, Self](), other_fns]()
     ] where AllSameInput[other_fns] and AllSameInput[
-        _concat_many[TypeList.of[Trait=FnTrait, Self](), other_fns]()
+        _concat_many[TypeList.Of[Trait=FnTrait, Self](), other_fns]()
     ]:
         """Combine this function with a `Parallel` stage, flattening associatively.
 
@@ -1138,9 +1139,9 @@ struct Group[Inner: FnTrait](FnTrait, TrivialRegisterPassable):
     def __and__[
         *other_fns: FnTrait
     ](self, other: Parallel[*other_fns]) -> Parallel[
-        *_concat_many[TypeList.of[Trait=FnTrait, Self](), other_fns]()
+        *_concat_many[TypeList.Of[Trait=FnTrait, Self](), other_fns]()
     ] where AllSameInput[other_fns] and AllSameInput[
-        _concat_many[TypeList.of[Trait=FnTrait, Self](), other_fns]()
+        _concat_many[TypeList.Of[Trait=FnTrait, Self](), other_fns]()
     ]:
         """Combine this opaque group with a right-hand `Parallel` stage.
 
@@ -1187,7 +1188,7 @@ struct Parallel[*fns: FnTrait](FnTrait, TrivialRegisterPassable) where AllSameIn
     """Common input type."""
     comptime _IS_PARALLEL: Bool = True
     """Marks `Parallel` for associative flattening."""
-    comptime O = Tuple[*Self.fns.map[FnToOut]()]
+    comptime O = Tuple[*Self.fns.Map[FnToOut]()]
     """Flat tuple output type."""
     comptime F = par_exec[*Self.fns]
     """Runtime entry function pointer executing all stages concurrently."""
@@ -1440,9 +1441,9 @@ struct Sequence[*fns: FnTrait](FnTrait, TrivialRegisterPassable) where AllPipeab
     def __and__[
         *other_fns: FnTrait
     ](self, other: Parallel[*other_fns]) -> Parallel[
-        *_concat_many[TypeList.of[Trait=FnTrait, Self](), other_fns]()
+        *_concat_many[TypeList.Of[Trait=FnTrait, Self](), other_fns]()
     ] where AllSameInput[other_fns] and AllSameInput[
-        _concat_many[TypeList.of[Trait=FnTrait, Self](), other_fns]()
+        _concat_many[TypeList.Of[Trait=FnTrait, Self](), other_fns]()
     ]:
         """Combine this sequence with a `Parallel` pipeline, flattening associatively.
 

@@ -10,14 +10,14 @@ comptime _MovableAsyncMut = _AsyncMutCall & Movable & Deinitable
 
 comptime _concat_amut_one[
     v1: TypeList[Trait=_MovableAsyncMut, _], v2: _MovableAsyncMut
-] = TypeList._concat[
-    v1.values, TypeList.of[Trait=_MovableAsyncMut, v2].values
+] = TypeList._Concat[
+    v1.values, TypeList.Of[Trait=_MovableAsyncMut, v2].values
 ]
 
 comptime _concat_amut_many[
     v1: TypeList[Trait=_MovableAsyncMut, _],
     v2: TypeList[Trait=_MovableAsyncMut, _],
-] = TypeList._concat[v1.values, v2.values]
+] = TypeList._Concat[v1.values, v2.values]
 
 
 trait _AsyncMutCall:
@@ -113,7 +113,7 @@ trait AsyncMutStage(_AsyncMutCall):
         s: MutOrigin, //, *other_ts: _MovableAsyncMut
     ](ref[s] self, var other: AsyncParallel[*other_ts]) -> AsyncParallel[
         *_concat_amut_many[
-            TypeList.of[
+            TypeList.Of[
                 Trait=_MovableAsyncMut, _AsyncTaskRef[origin=s, Self]
             ](),
             other_ts,
@@ -133,7 +133,7 @@ trait AsyncMutStage(_AsyncMutCall):
         """
         comptime Res = AsyncParallel[
             *_concat_amut_many[
-                TypeList.of[
+                TypeList.Of[
                     Trait=_MovableAsyncMut, _AsyncTaskRef[origin=s, Self]
                 ](),
                 other_ts,
@@ -254,7 +254,7 @@ struct AsyncSeries[T1: _MovableAsyncMut, T2: _MovableAsyncMut](
         *other_ts: _MovableAsyncMut
     ](deinit self, var other: AsyncParallel[*other_ts]) -> AsyncParallel[
         *_concat_amut_many[
-            TypeList.of[Trait=_MovableAsyncMut, Self](), other_ts
+            TypeList.Of[Trait=_MovableAsyncMut, Self](), other_ts
         ]()
     ]:
         """Run this async sequence alongside an `AsyncParallel` group in one `TaskGroup`.
@@ -270,7 +270,7 @@ struct AsyncSeries[T1: _MovableAsyncMut, T2: _MovableAsyncMut](
         """
         comptime Res = AsyncParallel[
             *_concat_amut_many[
-                TypeList.of[Trait=_MovableAsyncMut, Self](), other_ts
+                TypeList.Of[Trait=_MovableAsyncMut, Self](), other_ts
             ]()
         ]
         return Res(

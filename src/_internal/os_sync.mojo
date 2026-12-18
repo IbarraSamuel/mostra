@@ -8,6 +8,7 @@ mutex-guarded parker (with optional Linux futex helpers) using `std.ffi`.
 from std.atomic import Atomic, Ordering, fence
 from std.ffi import c_int, c_long, external_call
 from std.math import max, min
+from std.memory import OpaquePointer
 from std.sys.info import CompilationTarget, is_64bit
 from std.sys.intrinsics import llvm_intrinsic
 

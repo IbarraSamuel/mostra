@@ -15,6 +15,7 @@ pipeline definitions:
 
 from std.atomic import Atomic, Ordering
 from std.benchmark import keep
+from std.memory import OpaquePointer
 from std.time import perf_counter_ns
 
 from .._internal.runtime import TaskGroup, parallelism_level

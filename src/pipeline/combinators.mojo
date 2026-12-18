@@ -13,6 +13,7 @@ Provides composable building blocks that plug directly into `|` and `&`:
 from std.benchmark import keep
 from std.builtin.rebind import downcast
 from std.builtin.variadics import _create_dynamic_pack
+from std.memory import OpaquePointer
 from std.reflection import reflect
 from std.time import perf_counter_ns
 
@@ -234,11 +235,11 @@ struct Zip[origin: ImmOrigin, //, *stages: Stage](ComposableStage) where (
         stages: Branch stages applied element-wise to the input tuple.
     """
 
-    comptime InElems = Self.stages.map[_StageIn]()
+    comptime InElems = Self.stages.Map[_StageIn]()
     """Input types of all branches."""
-    comptime ResElems = Self.stages.map[StageToOut]()
+    comptime ResElems = Self.stages.Map[StageToOut]()
     """Result types of all branches."""
-    comptime PtrElems = Self.stages.map[StageToPtr[Self.origin, _]]()
+    comptime PtrElems = Self.stages.Map[StageToPtr[Self.origin, _]]()
     """Pointer types to all branch stages."""
     comptime I = Tuple[*Self.InElems]
     """Tuple input `(stages[0].I, ..., stages[K-1].I)`."""

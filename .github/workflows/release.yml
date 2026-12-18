@@ -93,10 +93,7 @@ jobs:
         run: |
           uv venv --python 3.13 .build-venv
           uv pip install --python .build-venv/bin/python \
-            --extra-index-url https://whl.modular.com/nightly/simple/ \
-            --index-strategy unsafe-best-match \
-            --prerelease=allow \
-            "hatchling>=1.26" packaging "mojo-compiler==1.3.0.dev2026120205"
+            "hatchling>=1.26" packaging "mojo-compiler==1.3.0"
 
       - name: Build dual-ABI py3-none wheel
         run: |
@@ -127,9 +124,6 @@ jobs:
             venv="/tmp/test-venv-${pyver}"
             uv venv --python "${pyver}" "${venv}"
             uv pip install --python "${venv}/bin/python" \
-              --extra-index-url https://whl.modular.com/nightly/simple/ \
-              --index-strategy unsafe-best-match \
-              --prerelease=allow \
               dist/*.whl pytest
             PY_VER="${pyver}" "${venv}/bin/python" - <<'PY'
           import os, mostra
@@ -176,10 +170,7 @@ jobs:
         run: |
           uv venv --python 3.13 .build-venv
           uv pip install --python .build-venv/bin/python \
-            --extra-index-url https://whl.modular.com/nightly/simple/ \
-            --index-strategy unsafe-best-match \
-            --prerelease=allow \
-            "hatchling>=1.26" packaging "mojo-compiler==1.3.0.dev2026120205"
+            "hatchling>=1.26" packaging "mojo-compiler==1.3.0"
 
       - name: Build dual-ABI py3-none wheel
         run: |
@@ -225,9 +216,6 @@ jobs:
             venv="/tmp/test-venv-${pyver}"
             uv venv --python "${pyver}" "${venv}"
             uv pip install --python "${venv}/bin/python" \
-              --extra-index-url https://whl.modular.com/nightly/simple/ \
-              --index-strategy unsafe-best-match \
-              --prerelease=allow \
               dist/*.whl pytest
             PY_VER="${pyver}" "${venv}/bin/python" - <<'PY'
           import os, mostra
