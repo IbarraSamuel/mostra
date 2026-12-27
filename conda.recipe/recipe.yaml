@@ -1,5 +1,5 @@
 context:
-  version: "1.3.1"
+  version: "1.3.2"
 
 package:
   name: mostra
@@ -42,6 +42,14 @@ about:
   license: Apache-2.0
   license_file: LICENSE
   summary: Series/Parallel Runner on top of mojo asyncrt.
+  description: |
+    **Mostra** makes parallel programming remarkably simple: express complex multi-core workflows with just two intuitive operators—`a | b` (*run `a`, then pass the result to `b`*) and `a & b` (*run `a` and `b` at the same time and combine their results*). No manual thread management, no lock headaches, and no boilerplate.
+
+    ### Key Strengths
+    - **Effortless mental model:** Build readable, composable data and task pipelines that automatically parallelize across CPU cores without rewriting your application logic.
+    - **Ultra-fast Mojo execution:** Launches parallel tasks with sub-microsecond overhead (up to 227× faster launch than built-in async dispatch in benchmarks) on top of a work-stealing runtime.
+    - **Resilient & observable by default:** Includes built-in retries, timeouts, fallbacks, memory-safe streaming for large datasets, and automatic flowchart visualization of your pipeline.
+    - **Built for Mojo & Python ecosystems:** Use natively as a precompiled `.mojoc` library in Mojo 1.3—and pair it with Mostra's Python package for zero-copy NumPy/PyArrow/Polars pipelines and optional MAX GPU acceleration.
 
 extra:
   maintainers:
