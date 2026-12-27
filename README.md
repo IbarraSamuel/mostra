@@ -56,13 +56,23 @@ uv add "mostra[max]"
 python -c "import mostra; print(mostra.runtime_info())"
 ```
 
-### Mojo
+### Mojo (`1.3.0`, via Pixi & Mojo Forge)
+
+Prebuilt `.mojoc` packages are published on [Mojo Forge](https://prefix.dev/mojo-forge) for **macOS ARM64**, **Linux x86_64**, and **Linux aarch64**. Add the channel to your `pixi.toml`:
+
+```toml
+[workspace]
+channels = ["https://prefix.dev/max", "https://prefix.dev/mojo-forge", "https://prefix.dev/conda-forge"]
+platforms = ["osx-arm64", "linux-64", "linux-aarch64"]
+
+[dependencies]
+mojo = "==1.3.0"
+mostra = ">=1.3.1,<1.4"
+```
 
 ```bash
-git clone https://github.com/IbarraSamuel/mostra.git
-cd mostra
-pixi install          # default (fast multi-core CPU, mojo-compiler==1.3.0)
-pixi install -e max   # optional: with GPU support (max-core==26.8.0)
+pixi install
+pixi run mojo run main.mojo
 ```
 
 ---
@@ -262,6 +272,12 @@ All technical specifications, advanced APIs, and architecture details live in th
 ## Running Tests & Benchmarks
 
 ```bash
+# Clone and set up the development environment:
+git clone https://github.com/IbarraSamuel/mostra.git
+cd mostra
+pixi install          # default (fast multi-core CPU, mojo-compiler==1.3.0)
+pixi install -e max   # optional: with GPU support (max-core==26.8.0)
+
 # Run all Mojo + Python tests and docstring checks:
 pixi run tests
 
