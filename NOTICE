@@ -40,7 +40,7 @@ Algorithms, Specifications & Ecosystem Credits
 Mostra's runtime and interoperability modules implement the following published
 algorithms and open C-ABI specifications from scratch:
 
-1. Chase-Lev Work-Stealing Deque (`src/_internal/work_stealing.mojo`)
+1. Chase-Lev Work-Stealing Deque (`src/mostra/_internal/work_stealing.mojo`)
    - David Chase and Yossi Lev, "Dynamic Circular Work-Stealing Deque,"
      Proceedings of the 17th Annual ACM Symposium on Parallelism in Algorithms
      and Architectures (SPAA '05), 2005.
@@ -49,18 +49,18 @@ algorithms and open C-ABI specifications from scratch:
      Proceedings of the 18th ACM SIGPLAN Symposium on Principles and Practice
      of Parallel Programming (PPoPP '13), 2013.
 
-2. xorshift64* PRNG (`src/_internal/work_stealing.mojo`)
+2. xorshift64* PRNG (`src/mostra/_internal/work_stealing.mojo`)
    - George Marsaglia, "Xorshift RNGs," Journal of Statistical Software, 2003.
    - Sebastiano Vigna, "An Experimental Exploration of Marsaglia's xorshift
      Generators, Scrambled," ACM Transactions on Mathematical Software, 2016.
 
-3. Apache Arrow C Data Interface (`src/interop/python_interop.mojo`)
+3. Apache Arrow C Data Interface (`src/mostra/interop/python_interop.mojo`)
    - Implements the Apache Arrow C Data Interface (`ArrowSchema`, `ArrowArray`,
      and `__arrow_c_array__` PyCapsule protocol).
    - Copyright The Apache Software Foundation. Specification licensed under the
      Apache License, Version 2.0 (https://arrow.apache.org/).
 
-4. DLPack (`src/interop/_py_buffer_dlpack.mojo`)
+4. DLPack (`src/mostra/interop/_py_buffer_dlpack.mojo`)
    - Implements the DLPack v0.8 / v1.0 C-ABI structures (`DLTensor`,
      `DLManagedTensor`, `DLManagedTensorVersioned`) and `__dlpack__` /
      `__dlpack_device__` PyCapsule exchange protocol.
@@ -68,8 +68,8 @@ algorithms and open C-ABI specifications from scratch:
      Apache License, Version 2.0 (https://github.com/dmlc/dlpack).
 
 5. CPython C-API, Buffer Protocol & Free-Threaded Python ABI
-   (`src/interop/_py_abi.mojo`, `src/interop/_py_capi.mojo`,
-   `src/interop/_py_buffer_dlpack.mojo`, `python/src/mostra/jit.py`)
+   (`src/mostra/interop/_py_abi.mojo`, `src/mostra/interop/_py_capi.mojo`,
+   `src/mostra/interop/_py_buffer_dlpack.mojo`, `python/src/mostra/jit.py`)
    - Implements C-ABI interoperability with CPython's PEP 3118 / PEP 688 Buffer
      Protocol, PEP 654 Exception Groups, and PEP 703 Free-Threaded CPython
      (`Py_GIL_DISABLED` / `Py_MOD_GIL_NOT_USED`, authored by Sam Gross).

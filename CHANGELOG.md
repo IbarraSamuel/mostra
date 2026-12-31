@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.3.3] - 2026-12-31
+
+### Changed
+- **Moved package sources from `src/` to `src/mostra/`**: Relocated `__init__.mojo`, `_internal/`, `executors/`, `interop/`, `pipeline/`, and `stateful/` under `src/mostra/` so `mostra` has a unique package directory/module root. This avoids a Mojo compiler/package collision when two `.mojoc` packages are precompiled from the same source folder name (`src/`) and define `enum`/`union`/struct types with the same names (e.g., `Mode`, `Result`, `Kind`, `KindTag`, `CaseStyle`, `OneOf`), allowing packages to be imported together safely.
+- **Updated build, packaging, and GPU plugin metadata**: Configured `[tool.pixi.package.build.config.pkg]` (`path = "src/mostra"`, `format = "precompiled"`) with `pixi-build-mojo >=0.3.0,<1`, updated `pyproject.toml`, `conda.recipe/recipe.yaml`, `hatch_build.py`, `python/src/mostra/_gpu_plugin.py`, `python/src/interop/*.mojo`, `tests/test_docs_completeness.mojo`, and documentation references to `src/mostra/` and `-I src` / `mostra.*` imports.
+
 ## [1.3.0] - 2026-12-18
 
 ### Changed
@@ -58,7 +64,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Arrow C Data Interface columnar support and optional MAX GPU stage execution.
 - Portable Hatchling wheel build hook (`mojo_mostra.so`) and GitHub Actions CI/CD workflows for PyPI Trusted Publishing and GitHub Releases.
 
-[Unreleased]: https://github.com/IbarraSamuel/mostra/compare/v1.3.0...HEAD
+[Unreleased]: https://github.com/IbarraSamuel/mostra/compare/v1.3.3...HEAD
+[1.3.3]: https://github.com/IbarraSamuel/mostra/compare/v1.3.2...v1.3.3
 [1.3.0]: https://github.com/IbarraSamuel/mostra/compare/v0.2.1...v1.3.0
 [0.2.1]: https://github.com/IbarraSamuel/mostra/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/IbarraSamuel/mostra/compare/v0.1.0...v0.2.0

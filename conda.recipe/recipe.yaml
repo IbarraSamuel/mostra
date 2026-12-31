@@ -1,5 +1,5 @@
 context:
-  version: "1.3.2"
+  version: "1.3.3"
 
 package:
   name: mostra
@@ -13,7 +13,7 @@ build:
   script:
     - mkdir -p ${{ PREFIX }}/lib/mojo
     - export MODULAR_HOME=${{ PREFIX }}/share/max
-    - ${{ PREFIX }}/bin/mojo precompile src/ -o ${{ PREFIX }}/lib/mojo/mostra.mojoc
+    - ${{ PREFIX }}/bin/mojo precompile src/mostra/ -o ${{ PREFIX }}/lib/mojo/mostra.mojoc
 
 requirements:
   build:

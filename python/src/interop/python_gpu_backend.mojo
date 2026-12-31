@@ -33,8 +33,8 @@ from max.gpu.host import (
     DeviceGraphCache,
     HostBuffer,
 )
-from src._internal.os_sync import OsMutex
-from src.interop._py_capi import (
+from mostra._internal.os_sync import OsMutex
+from mostra.interop._py_capi import (
     _GPU_BLOCK_SIZE,
     _NATIVE_STATUS_OVERFLOW,
     _OP_ARROW_FLOAT_LINEAR,
