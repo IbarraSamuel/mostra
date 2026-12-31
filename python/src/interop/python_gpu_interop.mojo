@@ -14,7 +14,7 @@ from python_gpu_backend import (
     _run_gpu_arrow_int_linear,
     _run_gpu_dlpack_chain,
 )
-from src.interop.python_interop import (
+from mostra.interop.python_interop import (
     _DevCopyToHostFn,
     _GpuDlpackChainFn,
     _init_mojo_mostra_module,

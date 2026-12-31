@@ -255,7 +255,7 @@ class CustomBuildHook(BuildHookInterface[BuilderConfig]):
             "3",
             *target_flags,
             "-I",
-            str(project_root),
+            str(project_root / "src"),
             "-I",
             str(project_root / "python" / "src" / "interop"),
             str(entry),
@@ -294,12 +294,12 @@ class CustomBuildHook(BuildHookInterface[BuilderConfig]):
                 # binaries) so prebuilt CPU wheels auto-enable GPU support when
                 # `mostra[max]` / `max-core` is installed alongside them.
                 gpu_plugin_files = (
-                    "src/__init__.mojo",
-                    "src/_internal/__init__.mojo",
-                    "src/_internal/os_sync.mojo",
-                    "src/interop/__init__.mojo",
-                    "src/interop/_py_capi.mojo",
-                    "src/interop/_py_abi.mojo",
+                    "src/mostra/__init__.mojo",
+                    "src/mostra/_internal/__init__.mojo",
+                    "src/mostra/_internal/os_sync.mojo",
+                    "src/mostra/interop/__init__.mojo",
+                    "src/mostra/interop/_py_capi.mojo",
+                    "src/mostra/interop/_py_abi.mojo",
                     "python/src/interop/python_gpu_backend.mojo",
                     "python/src/interop/python_gpu_plugin.mojo",
                 )

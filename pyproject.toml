@@ -1,6 +1,6 @@
 [project]
 name = "mostra"
-version = "1.3.2"
+version = "1.3.3"
 description = "Series/Parallel Runner on top of mojo asyncrt"
 readme = "README.md"
 license = "Apache-2.0"
@@ -159,17 +159,22 @@ authors = ["Samuel Ibarra <ing.samuelibarra@gmail.com>"]
 channels = ["https://prefix.dev/max", "https://prefix.dev/conda-forge"]
 name = "mostra"
 platforms = ["linux-64", "osx-arm64"]
-version = "1.3.2"
+version = "1.3.3"
 preview = ["pixi-build"]
 channel-priority = "disabled"
 
 [tool.pixi.package]
 name = "mostra"
-version = "1.3.2"
+version = "1.3.3"
 description = "Series/Parallel Runner on top of mojo asyncrt"
 
 [tool.pixi.package.build]
-backend = { name = "pixi-build-mojo", version = "0.*" }
+backend = { name = "pixi-build-mojo", version = ">=0.3.0,<1" }
+
+[tool.pixi.package.build.config.pkg]
+name = "mostra"
+path = "src/mostra"
+format = "precompiled"
 
 [tool.pixi.package.host-dependencies]
 mojo-compiler = "==1.3.0"
@@ -187,7 +192,7 @@ mojo-compiler = "==1.3.0"
 mojo = "==1.3.0"
 
 [tool.pixi.feature.mojo-tools.tasks]
-format = "mojo format src/ tests/ examples/ extras/ python/src/interop/"
+format = "mojo format src/mostra/ tests/ examples/ extras/ python/src/interop/"
 
 [tool.pixi.feature.max-gpu.dependencies]
 max-core = "==26.8.0"
@@ -204,8 +209,8 @@ max = { features = ["core", "max-gpu"], no-default-feature = true, solve-group =
 all = { features = ["core", "mojo-tools", "max-gpu"], no-default-feature = true, solve-group = "all" }
 
 [tool.pixi.feature.core.tasks]
-build_package = "mojo precompile src/ -o package/mostra.mojoc"
-build_mojo_python = "python -c \"import os, subprocess, sys; gpu = os.path.isfile(os.path.join(os.environ.get('CONDA_PREFIX', ''), 'lib', 'mojo', 'max.mojoc')); entry = 'python/src/interop/python_gpu_interop.mojo' if gpu else 'python/src/interop/python_cpu_interop.mojo'; cmd = ['mojo', 'build', '-I', '.', '-I', 'python/src/interop', entry, '--emit', 'shared-lib', '-o', 'python/src/mostra/mojo_mostra.so']; sys.exit(subprocess.call(cmd))\""
+build_package = "mojo precompile src/mostra/ -o package/mostra.mojoc"
+build_mojo_python = "python -c \"import os, subprocess, sys; gpu = os.path.isfile(os.path.join(os.environ.get('CONDA_PREFIX', ''), 'lib', 'mojo', 'max.mojoc')); entry = 'python/src/interop/python_gpu_interop.mojo' if gpu else 'python/src/interop/python_cpu_interop.mojo'; cmd = ['mojo', 'build', '-I', 'src', '-I', 'python/src/interop', entry, '--emit', 'shared-lib', '-o', 'python/src/mostra/mojo_mostra.so']; sys.exit(subprocess.call(cmd))\""
 build_all = { depends-on = ["build_package", "build_mojo_python"] }
 
 generic_pipeline_example = { cmd = "mojo -I package examples/generic_pipeline.mojo", depends-on = [
@@ -215,7 +220,7 @@ bench_backends = { cmd = "mojo -I package examples/bench_backends.mojo", depends
     "build_package",
 ] }
 
-compile-for-testing = "mojo precompile src/ -o tests/mostra.mojoc"
+compile-for-testing = "mojo precompile src/mostra/ -o tests/mostra.mojoc"
 test_pipeline = { cmd = "mojo test_pipeline.mojo", cwd = "tests", depends-on = [
     "compile-for-testing",
 ] }

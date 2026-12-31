@@ -28,7 +28,7 @@ def _run_doctest_cmd(package_dir: Path, file: Path) raises -> String:
 
 
 def test_docs_completeness() raises:
-    var package_dir = _dir_of_current_file() / ".." / "src"
+    var package_dir = _dir_of_current_file() / ".." / "src" / "mostra"
     var files = _list_files(package_dir)
     var errors = List[String]()
 

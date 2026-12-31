@@ -34,12 +34,12 @@ _GPU_PLUGIN_ABI_VERSION = "mostra.gpu_plugin.v1"
 _PLUGIN_MOD_NAME = "_mostra_gpu_plugin"
 _EDITABLE_PARENT_DEPTH = 3
 _PLUGIN_REL_FILES: tuple[str, ...] = (
-    "src/__init__.mojo",
-    "src/_internal/__init__.mojo",
-    "src/_internal/os_sync.mojo",
-    "src/interop/__init__.mojo",
-    "src/interop/_py_capi.mojo",
-    "src/interop/_py_abi.mojo",
+    "src/mostra/__init__.mojo",
+    "src/mostra/_internal/__init__.mojo",
+    "src/mostra/_internal/os_sync.mojo",
+    "src/mostra/interop/__init__.mojo",
+    "src/mostra/interop/_py_capi.mojo",
+    "src/mostra/interop/_py_abi.mojo",
     "python/src/interop/python_gpu_backend.mojo",
     "python/src/interop/python_gpu_plugin.mojo",
 )
@@ -267,7 +267,7 @@ def _compile_gpu_plugin(
             "3",
             *target_flags,
             "-I",
-            str(gpu_src_dir),
+            str(gpu_src_dir / "src"),
             "-I",
             str(gpu_src_dir / "python" / "src" / "interop"),
             str(plugin_src),

@@ -1,6 +1,6 @@
 """Optional MAX CPU `DeviceContext` executor backend for Mostra.
 
-Kept outside `src/` so the core `mostra` package remains strictly `std`-only and
+Kept outside `src/mostra/` so the core `mostra` package remains strictly `std`-only and
 builds cleanly in environments without MAX installed. Import via
 `from extras.max_backend import MaxDeviceExecutor` with `-I <project_root>`.
 

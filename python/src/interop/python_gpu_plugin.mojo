@@ -18,13 +18,13 @@ from python_gpu_backend import (
     _run_gpu_arrow_int_linear,
     _run_gpu_dlpack_chain,
 )
-from src.interop._py_abi import (
+from mostra.interop._py_abi import (
     _METH_NOARGS,
     _create_dual_abi_module,
     _make_cfunc_def,
     _wrap_fn_0,
 )
-from src.interop._py_capi import (
+from mostra.interop._py_capi import (
     _CAPI_CACHE,
     _GPU_BACKEND_CAPSULE_NAME,
     _DevCopyToHostFn,

@@ -66,7 +66,7 @@ def main():
     _ = pipe.run_with(bounded_tracer, 4)
 ```
 
-For optional MAX CPU runtime dispatch (`-e max` environment, compiled with `-I . -I package`), import `MaxDeviceExecutor` from `extras.max_backend` (kept outside `src/` so the core `mostra` package remains strictly `std`-only):
+For optional MAX CPU runtime dispatch (`-e max` environment, compiled with `-I . -I package`), import `MaxDeviceExecutor` from `extras.max_backend` (kept outside `src/mostra/` so the core `mostra` package remains strictly `std`-only):
 
 ```mojo
 from extras.max_backend import MaxDeviceExecutor
